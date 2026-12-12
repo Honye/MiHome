@@ -22,3 +22,7 @@ scripts/package.sh                         # 签名、公证并生成 DMG，先�
 ```
 
 需求见 `docs/requirements.md`，验证记录见 `docs/m0-findings.md`。
+
+## 许可
+
+本项目以 [PolyForm Noncommercial License 1.0.0](LICENSE.md) 提供：可以出于个人或其他非商业目的使用、修改和分发，不得用于商业用途。分发时须附上许可条款和其中的 `Required Notice`。以许可原文为准。
