@@ -25,4 +25,6 @@ scripts/package.sh                         # 签名、公证并生成 DMG，先�
 
 ## 许可
 
-本项目以 [PolyForm Noncommercial License 1.0.0](LICENSE.md) 提供：可以出于个人或其他非商业目的使用、修改和分发，不得用于商业用途。分发时须附上许可条款和其中的 `Required Notice`。以许可原文为准。
+Copyright (C) 2026 Honye
+
+本项目以 [GNU 通用公共许可证第 3 版（GPL-3.0）](LICENSE) 开源，不提供任何担保。分发本项目或修改版时，须以相同许可证提供源代码。
