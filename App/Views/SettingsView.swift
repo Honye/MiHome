@@ -22,7 +22,7 @@ struct SettingsView: View {
                     launchAtLogin = SMAppService.mainApp.status == .enabled
                 })
                 if let launchError { Text(launchError).font(.caption).foregroundStyle(.red) }
-                Toggle("在 Dock 中隐藏图标", isOn: $hideDock).onChange(of: hideDock) { AppDelegate.applyDockPreference() }
+                Toggle("隐藏 Dock 图标", isOn: $hideDock).onChange(of: hideDock) { AppDelegate.applyDockPreference() }
                 Toggle("用 ⌃⌥M 打开菜单栏面板", isOn: $hotKey).onChange(of: hotKey) { hotKeyFailed = !HotKey.setEnabled(hotKey) }
                 if hotKeyFailed { Text("快捷键已被其他应用占用").font(.caption).foregroundStyle(.red) }
                 Picker("菜单栏图标旁显示", selection: Binding { store.menuBarKey } set: { store.menuBarKey = $0 }) {
