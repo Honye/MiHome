@@ -291,3 +291,41 @@ private let okRead = #"{"code":0,"result":[{"did":"a","siid":2,"piid":1,"code":0
     #expect(Device(["did": "group.123", "model": "mijia.light.group3"])?.isGroup == true)
     #expect(Device(["did": "123", "model": "lemesh.light.wy0c15"])?.isGroup == false)
 }
+
+@Test func searchRequiresEveryTermInAnyField() {
+    let lamp = ["壁灯", "主卧", "灯具"]
+    #expect(matchesSearch("", in: lamp) && matchesSearch("  ", in: lamp))
+    #expect(matchesSearch("主卧 灯", in: lamp) && matchesSearch("灯\u{3000}主卧", in: lamp))
+    #expect(!matchesSearch("客厅 灯", in: lamp))
+    #expect(matchesSearch("p30", in: ["P30 Pro"]))
+}
+
+@Test func panelSummarizesKeysAndDetectsWirelessMode() throws {
+    func service(_ iid: Int) -> String {
+        """
+        {"iid":\(iid),"type":"urn:miot-spec-v2:service:switch:1:x:1","description":"S","properties":[
+         {"iid":1,"type":"urn:miot-spec-v2:property:on:1:x:1","description":"On","format":"bool","access":["read","write"]},
+         {"iid":2,"type":"urn:miot-spec-v2:property:mode:1:x:1","description":"Mode","format":"uint8","access":["read","write"],
+          "value-list":[{"value":0,"description":"Wired And Wireless"},{"value":1,"description":"Wireless"}]}]}
+        """
+    }
+    let spec = try makeSpec(#"{"type":"urn:miot-spec-v2:device:switch:0000A003:x:1","description":"S","services":[\#(service(2)),\#(service(3)),\#(service(4))]}"#)
+    func key(_ n: Int, _ name: String) throws -> Device {
+        try #require(Device(["did": .string("9.s\(n)"), "name": .string(name), "extra": ["split": ["parentId": "9", "moduleId": .int(Int64(n))]]]))
+    }
+    var s = HomeSnapshot()
+    s.devices = [try key(4, "按键3-面板"), try #require(Device(["did": "9", "name": "面板"])), try key(2, "射灯"), try key(3, "-面板")]
+    for d in s.devices where d.channel != nil { s.profiles[d.id] = DeviceProfile(device: d, spec: spec) }
+    func id(_ siid: Int, _ piid: Int) -> PropertyID { PropertyID(did: "9", siid: siid, piid: piid) }
+    let values: [PropertyID: JSONValue] = [id(2, 1): true, id(2, 2): 0, id(3, 1): true, id(3, 2): 1, id(4, 1): false]
+    #expect(s.keys(of: "9").map(\.id) == ["9.s2", "9.s3", "9.s4"])
+    #expect(s.keySummary(of: "9", values: values) == "开 · 无线 · 关") // 没读到模式时按有线处理
+    #expect(s.keySummary(of: "9.s2", values: values) == nil)
+    #expect(s.keys(of: "9").map(s.keyTitle) == ["射灯", "-面板", "按键3"])
+    #expect(s.profiles["9.s3"]?.isWireless(values) == true && s.profiles["9.s2"]?.isWireless(values) == false)
+
+    // 含义待定的模式属性不作为依据。
+    let vague = DeviceProfile(device: try key(3, "x"), spec: spec, names: [
+        "service:003:property:002:valuelist:000": "待定", "service:003:property:002:valuelist:001": "待定"])
+    #expect(vague.switchModes.isEmpty && !vague.isWireless(values))
+}

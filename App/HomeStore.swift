@@ -215,7 +215,10 @@ final class HomeStore {
             if devices != snapshot.devices { snapshot.devices = devices }
             onlineCheckedAt = .now
         }
-        try await readValues(snapshot.profiles.values.flatMap(\.controls).filter { $0.isReadable && !$0.isAdvanced }.map(\.id))
+        // 开关的有线/无线模式虽归入"更多设置"，但决定能否直接控制，需一并刷新。
+        try await readValues(snapshot.profiles.values.flatMap { p in
+            (p.controls.filter { $0.isReadable && !$0.isAdvanced } + p.switchModes).map(\.id)
+        })
         valuesUpdatedAt = .now
         if Date.now.timeIntervalSince(valuesSavedAt) > 300 { saveValues() }
         alerts.evaluate(self)
@@ -270,22 +273,33 @@ final class HomeStore {
         let results = try await Shared.client.read(unique)
         try Task.checkCancellation()
         let powers = Set(snapshot.profiles.values.compactMap(\.power))
-        var powerChanged = false
+        let modes = Set(snapshot.profiles.values.flatMap(\.switchModes).map(\.id))
+        var powerChanged = false, modeChanged = false
         for r in results where !busy.contains(r.id) && writeGeneration[r.id] == before[r.id] {
             if r.code == 0, let v = r.value {
-                if powers.contains(r.id), values[r.id].map({ !$0.matches(v) }) ?? true { powerChanged = true }
+                if values[r.id].map({ !$0.matches(v) }) ?? true {
+                    if powers.contains(r.id) { powerChanged = true }
+                    if modes.contains(r.id) { modeChanged = true }
+                }
                 if values[r.id] != v { values[r.id] = v }
                 unreadable.remove(r.id)
             } else if r.code != 0 {
                 unreadable.insert(r.id)
             }
         }
-        if powerChanged { reloadExtensions() }
+        if modeChanged { switchModesChanged() } else if powerChanged { reloadExtensions() }
+    }
+
+    /// 控件和快捷指令依据快照决定提供哪些按键，模式变化后立即写入。
+    private func switchModesChanged() {
+        saveValues()
+        MiHomeShortcuts.updateAppShortcutParameters()
+        reloadExtensions()
     }
 
     func loadDetails(of device: Device) async {
-        guard let p = profile(device) else { return }
-        try? await readValues(p.controls.filter(\.isReadable).map(\.id))
+        let profiles = ([device] + keys(of: device)).compactMap(profile)
+        try? await readValues(profiles.flatMap(\.controls).filter(\.isReadable).map(\.id))
     }
 
     private func reloadExtensions() {
@@ -316,7 +330,8 @@ final class HomeStore {
                 values[id] = old
                 errors[device.id] = failure.localizedDescription
             }
-            if profile(device)?.power == id { reloadExtensions() }
+            if profile(device)?.switchModes.contains(where: { $0.id == id }) == true { switchModesChanged() }
+            else if profile(device)?.power == id { reloadExtensions() }
             // 开关一台设备常会影响同设备的其他属性（如分组灯、空调模式）。
             if let p = profile(device) { try? await readValues(p.controls.filter { $0.isReadable && !$0.isAdvanced }.map(\.id)) }
         }
@@ -354,7 +369,7 @@ final class HomeStore {
     // MARK: 预设
 
     func savePreset(named name: String, for device: Device) -> Bool {
-        guard let p = profile(device),
+        guard let p = profile(device), !isWireless(device),
               let preset = DevicePreset(name: name, device: device, profile: p, values: values) else { return false }
         return storePresets(presets + [preset])
     }
@@ -380,8 +395,12 @@ final class HomeStore {
 
     func run(_ preset: DevicePreset) {
         guard runningPreset == nil else { return }
-        runningPreset = preset.id
         let key = preset.id.uuidString
+        if let d = snapshot.devices.first(where: { $0.id == preset.deviceId }), isWireless(d) {
+            errors[key] = "按键已转无线，不能直接开关"
+            return
+        }
+        runningPreset = preset.id
         errors[key] = nil
         errors[preset.deviceId] = nil
         Task {
@@ -403,17 +422,25 @@ final class HomeStore {
     }
     private func count(_ h: Home) -> Int { h.rooms.reduce(h.unassignedDeviceIds.count) { $0 + $1.deviceIds.count } }
 
-    /// 按键已拆分成单独条目的面板本身没有可显示内容，不列出。
-    private func isListed(_ d: Device) -> Bool {
-        guard let p = profile(d), p.controls.isEmpty, p.actions.isEmpty else { return true }
-        return !snapshot.devices.contains { $0.channel?.parentId == d.id }
+    /// 面板的按键合并到面板显示，不单独列出。
+    private func merged(_ ids: Set<String>) -> [Device] {
+        let all = Set(snapshot.devices.map(\.id))
+        return snapshot.devices.filter { d in ids.contains(d.id) && !(d.channel.map { all.contains($0.parentId) } ?? false) }
     }
-    func devices(in home: Home) -> [Device] {
+    func devices(in home: Home) -> [Device] { merged(Set(home.unassignedDeviceIds + home.rooms.flatMap(\.deviceIds))) }
+    func devices(in room: Room) -> [Device] { merged(Set(room.deviceIds)) }
+    /// 可设置提醒的设备：面板与各按键分别列出；已转无线的按键状态没有意义，不列出。
+    func alertableDevices(in home: Home) -> [Device] {
         let ids = Set(home.unassignedDeviceIds + home.rooms.flatMap(\.deviceIds))
-        return snapshot.devices.filter { ids.contains($0.id) && isListed($0) }
+        return snapshot.devices.filter { ids.contains($0.id) && profile($0) != nil && !($0.channel != nil && isWireless($0)) }
     }
-    func devices(in room: Room) -> [Device] {
-        snapshot.devices.filter { room.deviceIds.contains($0.id) && isListed($0) }
+
+    func keys(of panel: Device) -> [Device] { panel.channel == nil ? snapshot.keys(of: panel.id) : [] }
+    /// 按键已转无线：只触发自动化，不能直接开关。
+    func isWireless(_ d: Device) -> Bool { profile(d)?.isWireless(values) ?? false }
+    /// 名称匹配；面板也可用按键名称找到。
+    func matches(_ d: Device, search: String) -> Bool {
+        matchesSearch(search, in: [d.name]) || keys(of: d).contains { matchesSearch(search, in: [$0.name]) }
     }
     var favoriteDevices: [Device] { favorites.compactMap { id in snapshot.devices.first { $0.id == id } } }
 
@@ -424,14 +451,21 @@ final class HomeStore {
 
     func isBusy(_ d: Device) -> Bool { performing.contains(d.id) || profile(d)?.controls.contains { busy.contains($0.id) } ?? false }
 
-    func isOn(_ d: Device) -> Bool? { profile(d)?.power.flatMap { values[$0]?.boolValue } }
+    func isOn(_ d: Device) -> Bool? { isWireless(d) ? nil : profile(d)?.power.flatMap { values[$0]?.boolValue } }
+    /// 设备打开，或面板上有按键打开。
+    func isActive(_ d: Device) -> Bool { d.isOnline && (isOn(d) == true || keys(of: d).contains { isOn($0) == true }) }
+
+    func hasError(_ d: Device) -> Bool { errors[d.id] != nil || keys(of: d).contains { errors[$0.id] != nil } }
 
     /// 设备卡片上的一行说明。墙壁开关常与灯具同名，因此标明类型。
     func statusText(_ d: Device) -> String {
         if let e = errors[d.id] { return e }
         if isBusy(d) { return "正在执行…" }
+        let keys = keys(of: d)
+        if let k = keys.first(where: { errors[$0.id] != nil }) { return "\(snapshot.keyTitle(k))：\(errors[k.id]!)" }
         var text = plainStatus(d)
         if isStale, !text.isEmpty, d.isOnline, profile(d)?.isStateless == false { text = "上次：\(text)" }
+        if !keys.isEmpty { return text }
         guard profile(d)?.category == "switch" else { return text }
         return text.isEmpty ? "按键面板" : "墙壁开关 · \(text)"
     }
@@ -439,6 +473,8 @@ final class HomeStore {
     private func plainStatus(_ d: Device) -> String {
         if !d.isOnline { return "离线" }
         guard let p = profile(d) else { return "暂不支持" }
+        if let summary = d.channel == nil ? snapshot.keySummary(of: d.id, values: values) : nil { return summary }
+        if isWireless(d) { return "已转无线" }
         if p.isStateless { return "红外设备，无法获知状态" }
         let readable = p.controls.filter { $0.isReadable && !$0.isAdvanced }
         if !readable.isEmpty, readable.allSatisfy({ unreadable.contains($0.id) }) { return "无权读取状态" }

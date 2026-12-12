@@ -56,8 +56,8 @@ struct FavoritesProvider: TimelineProvider {
         func shown(_ p: DeviceProfile) -> [DeviceControl] {
             p.power == nil ? Array(p.readings.prefix(2)) : []
         }
-        let profiles = devices.compactMap { snapshot.profiles[$0.id] }
-        let ids = Array(Set(profiles.compactMap(\.power) + profiles.flatMap { shown($0).map(\.id) }))
+        let profiles = (devices + devices.flatMap { snapshot.keys(of: $0.id) }).compactMap { snapshot.profiles[$0.id] }
+        let ids = Array(Set(profiles.compactMap(\.power) + profiles.flatMap { (shown($0) + $0.switchModes).map(\.id) }))
         var values: [PropertyID: JSONValue] = [:]
         do {
             for r in try await Shared.client.read(ids) where r.code == 0 { values[r.id] = r.value }
@@ -68,13 +68,15 @@ struct FavoritesProvider: TimelineProvider {
         }
         let items = devices.map { d -> FavoritesEntry.Item in
             let p = snapshot.profiles[d.id]
-            let on = p?.power.flatMap { values[$0]?.boolValue }
-            let status = if let on { on ? "已打开" : "已关闭" } else if p?.power != nil { "不可用" } else {
+            let isWireless = p?.isWireless(values) == true
+            let on = isWireless ? nil : p?.power.flatMap { values[$0]?.boolValue }
+            let status = if isWireless { "已转无线" } else if let summary = snapshot.keySummary(of: d.id, values: values) { summary }
+                else if let on { on ? "已打开" : "已关闭" } else if p?.power != nil { "不可用" } else {
                 p.map { shown($0).compactMap { c in values[c.id].map { c.text(for: $0) } }.joined(separator: " · ") } ?? ""
             }
             let place = snapshot.roomName(of: d.id) ?? ""
             let device = on != nil && p?.isHighRisk == false
-                ? SwitchableDevice(id: d.id, name: d.name, place: place, category: p!.category, power: p!.power!) : nil
+                ? SwitchableDevice(id: d.id, name: d.name, place: place, category: p!.category, power: p!.power!, profile: p) : nil
             return .init(id: d.id, name: d.name, status: status.isEmpty ? place : status, category: p?.category ?? "",
                          isOn: on, device: device)
         }

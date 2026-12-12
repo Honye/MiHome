@@ -78,7 +78,7 @@ private struct HomeView: View {
                 Button("刷新", systemImage: "arrow.clockwise") { store.refreshNow() }.disabled(store.isSyncing)
             }
             .inspector(isPresented: Binding { selectedDevice != nil } set: { if !$0 { selected = nil } }) {
-                if let d = selectedDevice { DeviceDetail(device: d).id(d.id).inspectorColumnWidth(min: 280, ideal: 320, max: 420) }
+                if let d = selectedDevice { DeviceDetail(device: d) { selected = $0 }.id(d.id).inspectorColumnWidth(min: 280, ideal: 320, max: 420) }
             }
         }
     }
@@ -91,7 +91,7 @@ private struct HomeView: View {
 
     private var devices: [Device] {
         guard let home = store.currentHome else { return [] }
-        if !search.isEmpty { return store.devices(in: home).filter { $0.name.localizedStandardContains(search) } }
+        if !search.isEmpty { return store.devices(in: home).filter { store.matches($0, search: search) } }
         switch destination {
         case .favorites: return store.favoriteDevices
         case .room(let id): return home.rooms.first { $0.id == id }.map(store.devices(in:)) ?? []

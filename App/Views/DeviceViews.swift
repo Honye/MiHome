@@ -8,7 +8,7 @@ struct PowerToggle: View {
     @State private var confirming = false
 
     var body: some View {
-        if let p = store.profile(device), let power = p.power {
+        if let p = store.profile(device), let power = p.power, !store.isWireless(device) {
             if store.busy.contains(power) { ProgressView().controlSize(.mini).accessibilityLabel("正在执行") }
             Toggle(device.name, isOn: Binding {
                 store.values[power]?.boolValue ?? false
@@ -31,7 +31,7 @@ struct DeviceCard: View {
     let onSelect: () -> Void
 
     var body: some View {
-        let isOn = store.isOn(device) == true && device.isOnline
+        let isOn = store.isActive(device)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: symbolName(category: store.profile(device)?.category ?? "", isOn: isOn))
@@ -43,7 +43,7 @@ struct DeviceCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.name).fontWeight(.medium).lineLimit(1)
                 Text(store.statusText(device)).font(.caption).lineLimit(1)
-                    .foregroundStyle(store.errors[device.id] == nil ? Color.secondary : .red)
+                    .foregroundStyle(store.hasError(device) ? .red : Color.secondary)
             }
             // 旁白把名称和状态读作一个按钮，开关单独可操作。
             .accessibilityElement(children: .combine)
@@ -181,11 +181,50 @@ struct ActionButtons: View {
     }
 }
 
+/// 面板上的一个按键：名称、状态和开关。
+struct KeyRow: View {
+    @Environment(HomeStore.self) private var store
+    let key: Device
+    /// 点按名称时打开该按键的详情；为 nil 时只显示。
+    var open: ((String) -> Void)?
+
+    var body: some View {
+        HStack {
+            if let open {
+                Button { open(key.id) } label: {
+                    HStack(spacing: 4) {
+                        label
+                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary).accessibilityHidden(true)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+            } else { label }
+            Spacer()
+            PowerToggle(device: key).controlSize(.small)
+        }
+    }
+
+    private var label: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(store.snapshot.keyTitle(key)).lineLimit(1)
+            let isWired = store.isOn(key) != nil && store.errors[key.id] == nil && key.isOnline
+            if !isWired {
+                Text(store.errors[key.id] ?? (!key.isOnline ? "离线" : store.isWireless(key) ? "已转无线" : "状态未知"))
+                    .font(.caption).foregroundStyle(store.errors[key.id] == nil ? Color.secondary : .red)
+            }
+        }
+    }
+}
+
 struct DeviceDetail: View {
     @Environment(HomeStore.self) private var store
     let device: Device
+    /// 在详情栏中切换到另一台设备，用于面板与按键之间跳转。
+    let open: (String) -> Void
     @State private var namingPreset = false
     @State private var presetName = ""
+    @State private var newRule: AlertRule?
 
     var body: some View {
         Form {
@@ -207,6 +246,20 @@ struct DeviceDetail: View {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                 }
             }
+            if let panel = store.snapshot.panel(of: device) {
+                LabeledContent("所属面板") { Button(panel.name) { open(panel.id) }.buttonStyle(.link).lineLimit(1) }
+            }
+            if store.isWireless(device) {
+                Text("已转为无线开关：按键只用来触发自动化，不直接通断电路，所以这里不提供开关。").font(.callout).foregroundStyle(.secondary)
+            }
+            let keys = store.keys(of: device)
+            if !keys.isEmpty {
+                Section {
+                    ForEach(keys) { KeyRow(key: $0, open: open) }
+                } header: { Text("按键") } footer: {
+                    if keys.contains(where: store.isWireless) { Text("已转无线的按键只用来触发自动化，不直接通断电路。") }
+                }
+            }
             if let p = store.profile(device) {
                 if p.isStateless {
                     Text("通过红外遥控，只能发送指令，无法得知设备的实际状态。").font(.callout).foregroundStyle(.secondary)
@@ -224,12 +277,19 @@ struct DeviceDetail: View {
                         Text("预设可一键恢复这台设备现在的开关、模式和数值，并能添加到控制中心。")
                     }
                 }
+                Section {
+                    Button("添加提醒…") { newRule = AlertRule(deviceId: device.id, property: nil, trigger: .offline) }
+                } footer: {
+                    let count = store.alerts.rules.count { $0.deviceId == device.id }
+                    Text(count == 0 ? "状态变化或设备离线时发送通知。" : "已有 \(count) 条提醒，可在“通知规则”中修改。")
+                }
             } else {
                 Text("没有找到这台设备的能力描述，暂时无法控制。").foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
         .task(id: device.id) { await store.loadDetails(of: device) }
+        .sheet(item: $newRule) { RuleEditor(rule: $0) }
         .alert("存为预设", isPresented: $namingPreset) {
             TextField("名称，例如：睡前灯光", text: $presetName)
             Button("保存") { _ = store.savePreset(named: presetName.trimmingCharacters(in: .whitespaces), for: device) }
@@ -239,6 +299,6 @@ struct DeviceDetail: View {
     }
 
     private func canSavePreset(_ p: DeviceProfile) -> Bool {
-        DevicePreset(name: "", device: device, profile: p, values: store.values) != nil
+        !store.isWireless(device) && DevicePreset(name: "", device: device, profile: p, values: store.values) != nil
     }
 }

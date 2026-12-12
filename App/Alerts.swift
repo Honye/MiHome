@@ -29,6 +29,12 @@ final class Alerts: NSObject {
         await refreshPermission()
     }
 
+    /// 新增规则，或替换同一条规则；首次保存时请求通知权限。
+    func save(_ rule: AlertRule) {
+        if let i = rules.firstIndex(where: { $0.id == rule.id }) { rules[i] = rule } else { rules.append(rule) }
+        Task { await requestPermission() }
+    }
+
     func evaluate(_ store: HomeStore) {
         guard !rules.isEmpty else { return }
         let devices = Dictionary(store.snapshot.devices.map { ($0.id, $0) }) { a, _ in a }

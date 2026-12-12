@@ -31,8 +31,13 @@ struct DevicePowerControl: ControlWidget {
             StaleProcess.exitIfReplaced()
             guard let device = configuration.device else { return State(device: nil, isOn: false, problem: nil) }
             do {
-                guard let r = try await Shared.client.read([device.power]).first, r.code == 0,
-                      let on = r.value?.boolValue else {
+                let modes = device.profile?.switchModes.map(\.id) ?? []
+                let results = try await Shared.client.read([device.power] + modes)
+                let values = Dictionary(results.compactMap { r in r.code == 0 ? r.value.map { (r.id, $0) } : nil }) { a, _ in a }
+                if device.profile?.isWireless(values) == true {
+                    return State(device: device, isOn: false, problem: "已转无线")
+                }
+                guard let on = values[device.power]?.boolValue else {
                     return State(device: device, isOn: false, problem: "设备不可用")
                 }
                 return State(device: device, isOn: on, problem: nil)

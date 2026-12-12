@@ -64,17 +64,18 @@ struct MenuPanel: View {
 
     private func row(_ d: Device) -> some View {
         let p = store.profile(d)
-        let canExpand = !(p?.main.isEmpty ?? true) || !(p?.actions.isEmpty ?? true)
+        let keys = store.keys(of: d), isActive = store.isActive(d)
+        let canExpand = !(p?.main.isEmpty ?? true) || !(p?.actions.isEmpty ?? true) || !keys.isEmpty
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Button { withAnimation(.snappy) { expanded = expanded == d.id ? nil : d.id } } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: symbolName(category: p?.category ?? "", isOn: store.isOn(d) == true))
-                            .frame(width: 22).foregroundStyle(store.isOn(d) == true ? Color.accentColor : .secondary)
+                        Image(systemName: symbolName(category: p?.category ?? "", isOn: isActive))
+                            .frame(width: 22).foregroundStyle(isActive ? Color.accentColor : .secondary)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(d.name).lineLimit(1)
                             Text(store.statusText(d)).font(.caption).lineLimit(1)
-                                .foregroundStyle(store.errors[d.id] == nil ? Color.secondary : .red)
+                                .foregroundStyle(store.hasError(d) ? .red : Color.secondary)
                         }
                         Spacer(minLength: 0)
                         if canExpand {
@@ -89,6 +90,7 @@ struct MenuPanel: View {
             }
             if expanded == d.id, let p {
                 VStack(alignment: .leading, spacing: 10) {
+                    ForEach(keys) { KeyRow(key: $0) }
                     ForEach(p.main) { ControlRow(device: d, control: $0) }
                     if !p.actions.isEmpty { ActionButtons(device: d, actions: p.actions) }
                 }

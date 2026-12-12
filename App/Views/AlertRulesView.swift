@@ -29,9 +29,9 @@ struct AlertRulesView: View {
                     }
                 }
                 Button("添加规则…") {
-                    if let d = candidates.first { editing = AlertRule(deviceId: d.id, property: nil, trigger: .offline) }
+                    editing = AlertRule(deviceId: "", property: nil, trigger: .offline)
                 }
-                .disabled(candidates.isEmpty)
+                .disabled(store.snapshot.devices.isEmpty)
             }
             Section("免打扰") {
                 Toggle("在指定时段不提醒", isOn: $alerts.quietHours.isEnabled)
@@ -48,15 +48,9 @@ struct AlertRulesView: View {
         .formStyle(.grouped)
         .task { await alerts.refreshPermission() }
         .sheet(item: $editing) { rule in
-            RuleEditor(rule: rule, devices: candidates) { saved in
-                if let i = alerts.rules.firstIndex(where: { $0.id == saved.id }) { alerts.rules[i] = saved }
-                else { alerts.rules.append(saved) }
-                Task { await alerts.requestPermission() }
-            }
+            RuleEditor(rule: rule)
         }
     }
-
-    private var candidates: [Device] { store.snapshot.devices.filter { store.profile($0) != nil } }
 
     private func time(_ minutes: Binding<Int>) -> Binding<Date> {
         Binding {
@@ -68,15 +62,20 @@ struct AlertRulesView: View {
     }
 }
 
-private struct RuleEditor: View {
+/// 新增或编辑一条规则。尚未选择设备时 `deviceId` 为空字符串。
+struct RuleEditor: View {
     @Environment(HomeStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State var rule: AlertRule
-    let devices: [Device]
-    let onSave: (AlertRule) -> Void
 
+    private var hasDevice: Bool { store.snapshot.devices.contains { $0.id == rule.deviceId } }
     private var controls: [DeviceControl] {
-        (store.snapshot.profiles[rule.deviceId]?.controls ?? []).filter { $0.isReadable && !$0.isAdvanced && $0.kind != .color }
+        guard let p = store.snapshot.profiles[rule.deviceId] else { return [] }
+        // 已转无线的开关值固定不变，不能作为条件；已有规则仍保留原选项。
+        let isWireless = p.isWireless(store.values)
+        return p.controls.filter {
+            $0.isReadable && !$0.isAdvanced && $0.kind != .color && !(isWireless && $0.id == p.power && rule.property != $0.id)
+        }
     }
     private var control: DeviceControl? { rule.property.flatMap { store.control($0, of: rule.deviceId) } }
 
@@ -89,18 +88,15 @@ private struct RuleEditor: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
-                Picker("设备", selection: Binding { rule.deviceId } set: {
-                    rule.deviceId = $0; rule.property = nil; rule.trigger = .offline
-                }) {
-                    ForEach(devices) { d in
-                        Text([d.name, store.snapshot.roomName(of: d.id), categoryName(store.profile(d)?.category ?? "")]
-                            .compactMap(\.self).joined(separator: " · ")).tag(d.id)
-                    }
+                DevicePickerRow(selection: rule.deviceId.isEmpty ? nil : rule.deviceId) { d in
+                    guard d.id != rule.deviceId else { return }
+                    rule.deviceId = d.id; rule.property = nil; rule.trigger = .offline
                 }
                 Picker("条件", selection: Binding { rule.property } set: { select($0) }) {
                     Text("设备离线").tag(PropertyID?.none)
                     ForEach(controls) { Text($0.title).tag(PropertyID?.some($0.id)) }
                 }
+                .disabled(!hasDevice)
                 if let control { comparison(control) }
                 Stepper("持续 \(rule.holdMinutes) 分钟后提醒", value: $rule.holdMinutes, in: 0...240)
                 Picker("条件仍成立时", selection: $rule.repeatMinutes) {
@@ -112,7 +108,8 @@ private struct RuleEditor: View {
             HStack {
                 Spacer()
                 Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存") { onSave(rule); dismiss() }.keyboardShortcut(.defaultAction)
+                Button("保存") { store.alerts.save(rule); dismiss() }
+                    .keyboardShortcut(.defaultAction).disabled(!hasDevice)
             }
             .padding()
         }

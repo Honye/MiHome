@@ -12,22 +12,37 @@ struct SwitchableDevice: AppEntity {
     let place: String
     let category: String
     let power: PropertyID
+    /// 墙壁开关的有线/无线模式。
+    var profile: DeviceProfile?
+
+    /// 先确认按键没有转无线：此时通断电路可能让智能灯断电，而不是关灯。
+    func setPower(_ on: Bool) async throws {
+        do {
+            if let profile, !profile.switchModes.isEmpty {
+                let results = try await Shared.client.read(profile.switchModes.map(\.id))
+                let values = Dictionary(results.compactMap { r in r.value.map { (r.id, $0) } }) { a, _ in a }
+                if profile.isWireless(values) { throw IntentFailure("“\(name)”已转无线，不能直接开关") }
+            }
+            try await Shared.client.writeConfirmed(power, value: .bool(on))
+        } catch let failure as IntentFailure { throw failure } catch { throw IntentFailure(error) }
+    }
 
     var displayRepresentation: DisplayRepresentation { .init(title: "\(name)", subtitle: "\([place, categoryName(category)].compactMap(\.self).joined(separator: " · "))") }
 }
 
 struct SwitchableDeviceQuery: EntityStringQuery {
-    /// 高风险设备和没有真实开关状态的设备不提供。
-    private func all() -> [SwitchableDevice] {
-        let s = Shared.snapshot()
+    /// 高风险设备和没有真实开关状态的设备不提供。已转无线的按键不再供选择，但已添加的控件仍能找到它并说明原因。
+    private func all(includingWireless: Bool = false) -> [SwitchableDevice] {
+        let s = Shared.snapshot(), values = s.values
         return s.devices.compactMap { d in
-            guard let p = s.profiles[d.id], let power = p.power, !p.isHighRisk else { return nil }
+            guard let p = s.profiles[d.id], let power = p.power, !p.isHighRisk,
+                  includingWireless || !p.isWireless(values) else { return nil }
             return SwitchableDevice(id: d.id, name: d.name, place: s.roomName(of: d.id) ?? "未分配房间",
-                                    category: p.category, power: power)
+                                    category: p.category, power: power, profile: p)
         }
     }
     func entities(for identifiers: [String]) async throws -> [SwitchableDevice] {
-        all().filter { identifiers.contains($0.id) }
+        all(includingWireless: true).filter { identifiers.contains($0.id) }
     }
     func entities(matching string: String) async throws -> [SwitchableDevice] {
         all().filter { $0.name.localizedStandardContains(string) || $0.place.localizedStandardContains(string) }
@@ -83,8 +98,7 @@ struct SetDevicePowerIntent: SetValueIntent {
     static var parameterSummary: some ParameterSummary { Summary("将 \(\.$device) 设为 \(\.$value)") }
 
     func perform() async throws -> some IntentResult {
-        do { try await Shared.client.writeConfirmed(device.power, value: .bool(value)) }
-        catch { throw IntentFailure(error) }
+        try await device.setPower(value)
         return .result()
     }
 }
@@ -113,7 +127,7 @@ struct TurnOnDeviceIntent: AppIntent {
     init(device: SwitchableDevice) { self.device = device }
     static var parameterSummary: some ParameterSummary { Summary("打开 \(\.$device)") }
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        do { try await Shared.client.writeConfirmed(device.power, value: true) } catch { throw IntentFailure(error) }
+        try await device.setPower(true)
         return .result(dialog: "已打开\(device.name)")
     }
 }
@@ -125,7 +139,7 @@ struct TurnOffDeviceIntent: AppIntent {
     init(device: SwitchableDevice) { self.device = device }
     static var parameterSummary: some ParameterSummary { Summary("关闭 \(\.$device)") }
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        do { try await Shared.client.writeConfirmed(device.power, value: false) } catch { throw IntentFailure(error) }
+        try await device.setPower(false)
         return .result(dialog: "已关闭\(device.name)")
     }
 }
@@ -142,10 +156,11 @@ struct DeviceValue: AppEntity {
 }
 
 struct DeviceValueQuery: EntityStringQuery {
-    static func all(adjustableOnly: Bool = false) -> [DeviceValue] {
-        let s = Shared.snapshot()
+    static func all(adjustableOnly: Bool = false, includingWireless: Bool = false) -> [DeviceValue] {
+        let s = Shared.snapshot(), values = s.values
         return s.devices.flatMap { d -> [DeviceValue] in
-            guard let p = s.profiles[d.id], !(adjustableOnly && p.isHighRisk) else { return [] }
+            guard let p = s.profiles[d.id], !(adjustableOnly && p.isHighRisk),
+                  includingWireless || !p.isWireless(values) else { return [] }
             return p.controls.filter { c in
                 guard c.isReadable, !c.isAdvanced else { return false }
                 if case .slider = c.kind { return true }
@@ -156,7 +171,7 @@ struct DeviceValueQuery: EntityStringQuery {
             }
         }
     }
-    func entities(for identifiers: [String]) async throws -> [DeviceValue] { Self.all().filter { identifiers.contains($0.id) } }
+    func entities(for identifiers: [String]) async throws -> [DeviceValue] { Self.all(includingWireless: true).filter { identifiers.contains($0.id) } }
     func entities(matching string: String) async throws -> [DeviceValue] {
         Self.all().filter { "\($0.place)\($0.deviceName)\($0.control.title)".localizedStandardContains(string) }
     }
@@ -236,6 +251,8 @@ struct RunPresetIntent: AppIntent {
     static var parameterSummary: some ParameterSummary { Summary("应用 \(\.$preset)") }
     func perform() async throws -> some IntentResult {
         guard let p = Shared.presets().first(where: { $0.id.uuidString == preset.id }) else { throw IntentFailure("预设已被删除") }
+        let s = Shared.snapshot()
+        if s.profiles[p.deviceId]?.isWireless(s.values) == true { throw IntentFailure("按键已转无线，不能直接开关") }
         do { try await p.apply(with: Shared.client) } catch { throw IntentFailure(error) }
         return .result()
     }
