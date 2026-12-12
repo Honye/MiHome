@@ -11,7 +11,7 @@ public struct HistoryPoint: Sendable, Identifiable {
     public var id: Date { date }
 }
 
-/// 本机采样的历史数据。
+/// 历史数据：本机采样，加上从云端取回的每小时数值。
 public actor HistoryStore {
     private var db: OpaquePointer?
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -52,20 +52,39 @@ public actor HistoryStore {
         } catch { try? run("ROLLBACK"); throw error }
     }
 
-    /// 按 bucket 秒聚合。没有采样的时段不产生点。
-    public func series(_ id: PropertyID, from: Date, to: Date, bucket: Int, timeZone: TimeZone = .current) throws -> [HistoryPoint] {
+    /// 用云端的每小时数值补上本机没有采样的小时；已有本机采样的小时不动。
+    public func fill(_ id: PropertyID, hourly: [Date: Double]) throws {
+        let key = Self.key(id)
+        try run("BEGIN")
+        do {
+            for (date, v) in hourly {
+                try run("""
+                    INSERT INTO samples SELECT ?1, ?2, ?3
+                    WHERE NOT EXISTS(SELECT 1 FROM samples WHERE key = ?1 AND t >= ?2 AND t < ?2 + 3600)
+                    """, key, Int64(date.timeIntervalSince1970), v)
+            }
+            try run("COMMIT")
+        } catch { try? run("ROLLBACK"); throw error }
+    }
+
+    /// 按 bucket 秒聚合。没有采样的时段不产生点。interval 为预期的采样间隔，超过两倍视为缺口。
+    /// 先按小时平均，避免采样较密的小时在日均值中占比过大。
+    public func series(_ id: PropertyID, from: Date, to: Date, bucket: Int, interval: Int = 300,
+                       timeZone: TimeZone = .current) throws -> [HistoryPoint] {
         let offset = Int64(timeZone.secondsFromGMT(for: to))
         var rows: [(Int64, Double, Double, Double)] = []
         try run("""
-            SELECT (t + ?4) / ?5 * ?5 - ?4 AS b, avg(v), min(v), max(v) FROM samples
-            WHERE key = ?1 AND t >= ?2 AND t <= ?3 GROUP BY b ORDER BY b
+            SELECT b, avg(a), min(lo), max(hi) FROM (
+              SELECT (t + ?4) / ?5 * ?5 - ?4 AS b, avg(v) AS a, min(v) AS lo, max(v) AS hi FROM samples
+              WHERE key = ?1 AND t >= ?2 AND t <= ?3 GROUP BY b, t / 3600)
+            GROUP BY b ORDER BY b
             """, Self.key(id), Int64(from.timeIntervalSince1970), Int64(to.timeIntervalSince1970), offset, Int64(bucket)) {
             rows.append((sqlite3_column_int64($0, 0), sqlite3_column_double($0, 1),
                          sqlite3_column_double($0, 2), sqlite3_column_double($0, 3)))
         }
         var segment = 0, previous: Int64?
         return rows.map { t, a, lo, hi in
-            if let p = previous, t - p > Int64(max(bucket, 300)) * 2 { segment += 1 }
+            if let p = previous, t - p > Int64(max(bucket, interval)) * 2 { segment += 1 }
             previous = t
             return HistoryPoint(date: Date(timeIntervalSince1970: Double(t)), average: a, minimum: lo, maximum: hi, segment: segment)
         }

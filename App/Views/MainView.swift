@@ -29,11 +29,11 @@ struct MainView: View {
     }
 }
 
-private enum Destination: Hashable { case favorites, all, scenes, history, alerts, room(String) }
+private enum Destination: Hashable { case overview, favorites, all, scenes, history, alerts, room(String) }
 
 private struct HomeView: View {
     @Environment(HomeStore.self) private var store
-    @State private var destination: Destination? = .all
+    @State private var destination: Destination? = .overview
     @State private var selected: String?
     @State private var search = ""
 
@@ -42,6 +42,7 @@ private struct HomeView: View {
         NavigationSplitView {
             List(selection: $destination) {
                 Section {
+                    Label("概览", systemImage: "house").tag(Destination.overview)
                     Label("收藏", systemImage: "star").tag(Destination.favorites)
                     Label("全部设备", systemImage: "square.grid.2x2").tag(Destination.all)
                     Label("场景", systemImage: "sparkles").tag(Destination.scenes)
@@ -53,7 +54,7 @@ private struct HomeView: View {
                 }
             }
             .safeAreaInset(edge: .top) {
-                Picker("家庭", selection: Binding { store.currentHome?.id } set: { store.homeId = $0; destination = .all; selected = nil }) {
+                Picker("家庭", selection: Binding { store.currentHome?.id } set: { store.homeId = $0; destination = .overview; selected = nil }) {
                     ForEach(store.snapshot.homes) { Text($0.isShared ? "\($0.name)（共享）" : $0.name).tag(String?.some($0.id)) }
                 }
                 .labelsHidden().padding(.horizontal, 12).padding(.vertical, 6)
@@ -62,6 +63,7 @@ private struct HomeView: View {
         } detail: {
             Group {
                 switch destination {
+                case .overview: OverviewView(selected: $selected)
                 case .scenes: SceneList()
                 case .history: HistoryView()
                 case .alerts: AlertRulesView()
@@ -81,8 +83,10 @@ private struct HomeView: View {
         }
     }
 
-    private var showsDevices: Bool { ![.scenes, .history, .alerts].contains(destination) }
-    private var selectedDevice: Device? { guard showsDevices else { return nil }; return store.snapshot.devices.first { $0.id == selected }
+    private var showsDevices: Bool { ![.overview, .scenes, .history, .alerts].contains(destination) }
+    private var selectedDevice: Device? {
+        guard showsDevices || destination == .overview else { return nil }
+        return store.snapshot.devices.first { $0.id == selected }
     }
 
     private var devices: [Device] {
@@ -98,6 +102,7 @@ private struct HomeView: View {
     private var title: String {
         if !search.isEmpty, showsDevices { return "搜索结果" }
         return switch destination {
+        case .overview: "概览"
         case .favorites: "收藏"
         case .scenes: "场景"
         case .history: "历史统计"
@@ -144,7 +149,7 @@ private struct SceneList: View {
         List {
             Section("手动场景") {
                 if scenes.isEmpty {
-                    Text("没有手动场景。在手机米家 App 中创建后，点击刷新即可在这里执行；自动化不会显示。")
+                    Text("当前家庭没有手动场景。这里只列出米家 App“智能”页中可点按执行的手动场景，不包括自动化，也不是 App 首页的“场景”看板。创建后点击刷新即可显示。")
                         .foregroundStyle(.secondary).padding(.vertical, 4)
                 }
                 ForEach(scenes) { s in

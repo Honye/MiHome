@@ -42,6 +42,9 @@ public struct Device: Codable, Hashable, Sendable, Identifiable {
     /// 多键开关拆分出的子设备：属性实际位于父设备的某个服务上。
     public let channel: Channel?
 
+    /// 灯组等虚拟设备，成员另有各自的设备，统计时不应重复计算。
+    public var isGroup: Bool { id.hasPrefix("group.") }
+
     public struct Channel: Codable, Hashable, Sendable {
         public let parentId: String
         public let siid: Int

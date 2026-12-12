@@ -55,7 +55,7 @@ struct SettingsView: View {
                     Button("清除…", role: .destructive) { confirmingClear = true }
                         .confirmationDialog("清除全部历史记录？", isPresented: $confirmingClear) {
                             Button("清除", role: .destructive) { Task { try? await store.history?.clear() } }
-                        } message: { Text("此操作无法撤销。") }
+                        } message: { Text("此操作无法撤销。米家云中保存的温湿度等数据，会在下次查看时重新取回。") }
                 }
             }
             if store.session == .signedIn {

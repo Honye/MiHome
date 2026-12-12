@@ -176,6 +176,27 @@ public actor CloudClient {
         ]).arrayValue ?? []
     }
 
+    /// 每小时一个值，时间为整点。仅温湿度、光照等部分属性有数据，其他属性会报错。
+    /// 不含尚未结束的当前小时。日、周、月粒度均被云端拒绝，只能用小时。
+    public func hourlyHistory(_ id: PropertyID, from: Date, to: Date) async throws -> [Date: Double] {
+        // 单次最多返回 300 条，按 10 天分段。
+        let span: TimeInterval = 10 * 86400
+        var out: [Date: Double] = [:], start = from
+        while start < to {
+            let end = min(start.addingTimeInterval(span), to)
+            for row in try await statistics(did: id.did, key: "\(id.siid).\(id.piid)", granularity: "hour", from: start, to: end, limit: 300) {
+                // value 是内容为数组的字符串，例如 "[18.6]"。
+                guard let t = row["time"]?.intValue, let text = row["value"]?.stringValue,
+                      let v = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)).arrayValue?.first?.numericValue
+                else { continue }
+                let date = Date(timeIntervalSince1970: Double(t))
+                if date.addingTimeInterval(3600) <= to { out[date] = v }
+            }
+            start = end
+        }
+        return out
+    }
+
     // MARK: 传输
 
     /// 仅供验证工具探查接口结构。返回值可能含敏感字段，不要直接打印。

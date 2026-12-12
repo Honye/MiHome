@@ -45,6 +45,11 @@ final class HomeStore {
     let alerts = Alerts()
     let history: HistoryStore?
     private(set) var historyError: String?
+    /// 有云端每小时数据的属性。
+    private(set) var cloudHistory: Set<PropertyID> = []
+    /// 云端历史取回后递增，供图表刷新。
+    private(set) var historyRevision = 0
+    @ObservationIgnored private var cloudHistoryFetchedAt: [PropertyID: Date] = [:]
     private var lastSample = Date.distantPast
     private var valuesSavedAt = Date.distantPast
     private var onlineCheckedAt = Date.distantPast
@@ -238,6 +243,26 @@ final class HomeStore {
         do { try await history.record(sample); historyError = nil } catch { historyError = error.localizedDescription }
     }
 
+    /// 取回云端的每小时历史，补上本机没有记录的时段。每个属性每小时最多一次。
+    func fetchCloudHistory(_ id: PropertyID) {
+        guard let history, session == .signedIn else { return }
+        let last = cloudHistoryFetchedAt[id]
+        guard Date.now.timeIntervalSince(last ?? .distantPast) > 3600 else { return }
+        cloudHistoryFetchedAt[id] = .now
+        Task {
+            do {
+                let days: Double = last == nil ? 30 : 2
+                let values = try await Shared.client.hourlyHistory(id, from: .now.addingTimeInterval(-days * 86400), to: .now)
+                guard !values.isEmpty else { return }
+                try await history.fill(id, hourly: values)
+                cloudHistory.insert(id)
+                historyRevision += 1
+            } catch is URLError {
+                cloudHistoryFetchedAt[id] = last // 网络问题，下次刷新时重试。
+            } catch {} // 该属性没有云端历史，只用本机记录。
+        }
+    }
+
     /// 读取期间被用户改动过的属性不覆盖。
     private func readValues(_ ids: [PropertyID]) async throws {
         let unique = Array(Set(ids))
@@ -295,6 +320,11 @@ final class HomeStore {
             // 开关一台设备常会影响同设备的其他属性（如分组灯、空调模式）。
             if let p = profile(device) { try? await readValues(p.controls.filter { $0.isReadable && !$0.isAdvanced }.map(\.id)) }
         }
+    }
+
+    /// 逐台关闭并各自回读确认；失败的设备会恢复为打开并显示原因。
+    func turnOff(_ devices: [Device]) {
+        for d in devices { if let power = profile(d)?.power { set(power, to: false, on: d) } }
     }
 
     func perform(_ action: DeviceAction, on device: Device) {

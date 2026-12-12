@@ -252,3 +252,42 @@ private let okRead = #"{"code":0,"result":[{"did":"a","siid":2,"piid":1,"code":0
     }
     await #expect { try await client.writeConfirmed(lamp, value: true) } throws: { $0.localizedDescription == "设备离线" }
 }
+
+// MARK: 云端历史
+
+@Test func cloudHistoryFillsOnlyMissingHours() async throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).sqlite")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let store = try HistoryStore(url: url)
+    let hour = Date(timeIntervalSince1970: 1_800_000_000) // 整点
+    try await store.record([lamp: 10], at: hour.addingTimeInterval(600))
+    try await store.record([lamp: 12], at: hour.addingTimeInterval(900))
+    let cloud = [hour: 99.0, hour.addingTimeInterval(3600): 20, hour.addingTimeInterval(7200): 30]
+    try await store.fill(lamp, hourly: cloud)
+    try await store.fill(lamp, hourly: cloud) // 重复取回不产生重复记录
+    let utc = TimeZone(identifier: "UTC")!, end = hour.addingTimeInterval(10800)
+    let hourly = try await store.series(lamp, from: hour, to: end, bucket: 3600, interval: 3600, timeZone: utc)
+    #expect(hourly.map(\.average) == [11, 20, 30])
+    #expect(Set(hourly.map(\.segment)).count == 1)
+    // 每小时权重相同，不受采样疏密影响：(11+20+30)/3。
+    let daily = try await store.series(lamp, from: hour, to: end, bucket: 86400, timeZone: utc)
+    #expect(abs(daily.reduce(0) { $0 + $1.average } / Double(daily.count) - 61.0 / 3) < 0.001)
+}
+
+@Test func hourlyHistoryParsesAndSkipsCurrentHour() async throws {
+    let cloud = FakeCloud(token: "ok")
+    let client = cloud.client { _, _ in
+        (200, #"{"code":0,"result":[{"time":1800000000,"value":"[18.6]"},{"time":1800003600,"value":"[19]"},{"time":1800007200,"value":"[]"}]}"#)
+    }
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let r = try await client.hourlyHistory(lamp, from: start, to: start.addingTimeInterval(5400))
+    #expect(r == [start: 18.6])
+    #expect(cloud.requests.count == 1)
+    _ = try await client.hourlyHistory(lamp, from: start.addingTimeInterval(-30 * 86400), to: start)
+    #expect(cloud.requests.count == 4)
+}
+
+@Test func lightGroupIsDistinguishedFromItsMembers() {
+    #expect(Device(["did": "group.123", "model": "mijia.light.group3"])?.isGroup == true)
+    #expect(Device(["did": "123", "model": "lemesh.light.wy0c15"])?.isGroup == false)
+}
