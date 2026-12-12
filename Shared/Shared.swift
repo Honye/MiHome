@@ -28,6 +28,12 @@ enum Shared {
         (try? Data(contentsOf: presetsURL)).flatMap { try? JSONDecoder().decode([DevicePreset].self, from: $0) } ?? []
     }
 
+    static let floorPlansURL = container.appending(path: "floorplans.json")
+
+    static func floorPlans() -> [String: FloorPlan] {
+        (try? Data(contentsOf: floorPlansURL)).flatMap { try? JSONDecoder().decode([String: FloorPlan].self, from: $0) } ?? [:]
+    }
+
     static let store = KeychainCredentialStore(service: "MiHomeMac", accessGroup: keychainGroup)
     static let client = CloudClient(store: store)
     static let specs = SpecStore(directory: container.appending(path: "specs"))

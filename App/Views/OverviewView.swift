@@ -1,7 +1,7 @@
 import MiHomeKit
 import SwiftUI
 
-/// 当前家庭的概览：环境读数与曲线、亮着的灯、运行中的电器。
+/// 当前家庭的概览：3D 户型、环境读数与曲线、亮着的灯、运行中的电器。
 struct OverviewView: View {
     @Environment(HomeStore.self) private var store
     @Binding var selected: String?
@@ -11,26 +11,31 @@ struct OverviewView: View {
         let devices = store.currentHome.map(store.devices(in:)) ?? []
         let ids = Set(devices.map(\.id))
         let readings = store.environmentReadings.filter { ids.contains($0.device.id) }
-        // 只统计实际灯具：墙壁开关打开不代表灯亮着，灯组会与成员重复。
-        let lights = devices.filter { !$0.isGroup && store.profile($0)?.category == "light" && $0.isOnline && store.isOn($0) != nil }
+        let lights = store.lights(in: devices)
         let running = devices.filter {
             $0.isOnline && store.isOn($0) == true && !["light", "switch", "outlet"].contains(store.profile($0)?.category)
         }
-        if devices.isEmpty && store.syncError == nil && store.snapshot.devices.isEmpty {
-            ProgressView("正在读取设备…").frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if readings.isEmpty && lights.isEmpty && running.isEmpty {
-            ContentUnavailableView("没有可汇总的设备", systemImage: "house",
-                                   description: Text("当前家庭没有在线的灯具、环境读数或运行中的电器。"))
-        } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    if !readings.isEmpty { EnvironmentSection(readings: readings) }
-                    if !lights.isEmpty { lighting(lights) }
-                    if !running.isEmpty { section("运行中的电器", "\(running.count) 台") { cards(running) } }
+        let home = store.currentHome
+        let plan = home.flatMap { store.floorPlans[$0.id] }
+        Group {
+            if devices.isEmpty && store.syncError == nil && store.snapshot.devices.isEmpty {
+                ProgressView("正在读取设备…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if plan == nil && readings.isEmpty && lights.isEmpty && running.isEmpty {
+                ContentUnavailableView("没有可汇总的设备", systemImage: "house",
+                                       description: Text("当前家庭没有在线的灯具、环境读数或运行中的电器。"))
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 28) {
+                        if let home, let plan { FloorPlanSection(home: home, plan: plan, selected: $selected).id(home.id) }
+                        if !readings.isEmpty { EnvironmentSection(readings: readings) }
+                        if !lights.isEmpty { lighting(lights) }
+                        if !running.isEmpty { section("运行中的电器", "\(running.count) 台") { cards(running) } }
+                    }
+                    .padding(20)
                 }
-                .padding(20)
             }
         }
+        .task(id: home?.id) { if let home { await store.loadFloorPlan(of: home) } }
     }
 
     private func lighting(_ lights: [Device]) -> some View {

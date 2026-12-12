@@ -329,3 +329,67 @@ private let okRead = #"{"code":0,"result":[{"did":"a","siid":2,"piid":1,"code":0
         "service:003:property:002:valuelist:000": "待定", "service:003:property:002:valuelist:001": "待定"])
     #expect(vague.switchModes.isEmpty && !vague.isWireless(values))
 }
+
+/// 左右相邻的两个房间：左边 4×4，右边 2×2，共用右墙的下半段，上面有一扇门；左墙有一扇窗。
+private let planJSON = #"""
+{"floors":[{"id":"f","floorName":"","Rooms":[
+  {"id":"100","name":"客厅","worldPositions":[[{"x":0,"y":0,"z":0},{"x":4,"y":0,"z":0},{"x":4,"y":0,"z":4},{"x":0,"y":0,"z":4}]]},
+  {"id":"uuid","name":"","worldPositions":[[{"x":4,"z":0},{"x":6,"z":0},{"x":6,"z":2.0},{"x":4,"z":2}]]},
+  {"id":"broken","name":"","worldPositions":[]}],
+ "Opening":[
+  {"type":"Door","width":0.8,"height":1.4,"ypos":0.01,"worldPositions":[{"x":4,"y":0,"z":1}]},
+  {"type":"Window","width":1,"height":1,"ypos":0.5,"worldPositions":[{"x":0,"y":0,"z":2}]}],
+ "Furniture":[{"type":"three-seat-sofa","position":{"x":1,"y":0,"z":1},"rotation":{"y":90},"scale":{"x":1,"z":1}}]}],
+ "settings":{"wallsHeight":2}}
+"""#
+
+private func samplePlan() throws -> FloorPlan {
+    try #require(FloorPlan(try JSONDecoder().decode(JSONValue.self, from: Data(planJSON.utf8))))
+}
+
+@Test func floorPlanParsesAndSkipsBrokenRooms() throws {
+    let plan = try samplePlan(), floor = plan.floors[0]
+    #expect(floor.rooms.map(\.id) == ["100", "uuid"] && floor.name == "1 层" && plan.wallHeight == 2)
+    #expect(floor.openings.map(\.isDoor) == [true, false] && floor.furniture.first?.rotation == 90)
+    #expect(try JSONDecoder().decode(FloorPlan.self, from: JSONEncoder().encode(plan)) == plan)
+    #expect(FloorPlan(.null) == nil && FloorPlan(["floors": []]) == nil)
+}
+
+@Test func floorPlanSharesWallsAndCutsOpenings() throws {
+    let floor = try samplePlan().floors[0]
+    func length(_ a: FloorPlan.Point, _ b: FloorPlan.Point) -> Double { hypot(a.x - b.x, a.z - b.z) }
+    // 周长 16 + 8，减去共用的 2。
+    #expect(abs(floor.wallSegments.reduce(0) { $0 + length($1.from, $1.to) } - 22) < 0.001)
+    let panels = floor.wallPanels(height: 2)
+    let area = panels.filter { $0.kind == .wall }.reduce(0) { $0 + length($1.from, $1.to) * ($1.top - $1.bottom) }
+    #expect(abs(area - (44 - 0.8 * 1.41 - 1)) < 0.001)
+    let glass = panels.filter { $0.kind == .glass }
+    #expect(glass.count == 1 && glass[0].bottom == 0.5 && glass[0].top == 1.5)
+}
+
+@Test func floorPlanLabelStaysInsideConcaveRoom() {
+    func p(_ x: Double, _ z: Double) -> FloorPlan.Point { .init(x: x, z: z) }
+    let room = FloorPlan.Room(id: "1", name: "", outline: [p(0, 0), p(10, 0), p(10, 1), p(1, 1), p(1, 10), p(0, 10)])
+    #expect(room.contains(room.labelPoint) && !room.contains(p(5, 5)))
+}
+
+@Test func floorPlanLinksRooms() throws {
+    let home = try #require(Home(["id": "1", "uid": "2", "roomlist": [
+        ["id": "100", "name": "客厅"], ["id": "101", "name": "主卧"], ["id": "102", "name": "次卧"], ["id": "103", "name": "次卧"]]], isShared: false))
+    let rooms = try samplePlan().floors[0].rooms
+    func link(_ r: FloorPlan.Room, _ chosen: String? = nil) -> String? { FloorPlan.linkedRoomId(for: r, in: home, chosen: chosen) }
+    #expect(link(rooms[0]) == "100" && link(rooms[0], "101") == "101" && link(rooms[0], "") == nil)
+    #expect(link(rooms[0], "已删除") == "100" && link(rooms[1]) == nil)
+    #expect(link(.init(id: "x", name: "主卧", outline: [])) == "101")
+    #expect(link(.init(id: "x", name: "次卧", outline: [])) == nil) // 重名时不猜测
+}
+
+@Test func floorPlanRequestHandlesMissingPlan() async throws {
+    let cloud = FakeCloud(token: "ok")
+    let home = try #require(Home(["id": 1, "uid": 2], isShared: true))
+    let none = try await cloud.client { _, _ in (200, #"{"code":0,"result":null}"#) }.floorPlan(of: home)
+    #expect(none == nil)
+    let json = planJSON
+    let some = try await cloud.client { _, _ in (200, #"{"code":0,"result":\#(json)}"#) }.floorPlan(of: home)
+    #expect(some?.floors.count == 1)
+}

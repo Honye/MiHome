@@ -57,6 +57,14 @@ final class HomeStore {
     private let activity = ProcessInfo.processInfo.beginActivity(
         options: .userInitiatedAllowingIdleSystemSleep, reason: "刷新米家设备状态")
 
+    /// 各家庭的 3D 户型；没有创建户型的家庭不在其中。
+    private(set) var floorPlans: [String: FloorPlan] = Shared.floorPlans()
+    /// 手动选择的房间对应关系，键为"家庭 ID/户型房间 ID"，值为米家房间 ID，空字符串表示不关联。
+    private(set) var roomLinks: [String: String] = UserDefaults.standard.dictionary(forKey: "roomLinks") as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(roomLinks, forKey: "roomLinks") }
+    }
+    @ObservationIgnored private var floorPlanFetchedAt: [String: Date] = [:]
+
     private var loop: Task<Void, Never>?
     private var loginTask: Task<Void, Never>?
     private var writeGeneration: [PropertyID: Int] = [:]
@@ -122,6 +130,8 @@ final class HomeStore {
         do { try Shared.store.clear() } catch { syncError = error.localizedDescription; return }
         try? FileManager.default.removeItem(at: Shared.snapshotURL)
         try? FileManager.default.removeItem(at: Shared.presetsURL)
+        try? FileManager.default.removeItem(at: Shared.floorPlansURL)
+        floorPlans = [:]; floorPlanFetchedAt = [:]
         presets = []
         snapshot = HomeSnapshot(); values = [:]; valuesUpdatedAt = nil; errors = [:]; unreadable = []
         session = .signedOut(expired: false)
@@ -139,7 +149,12 @@ final class HomeStore {
     }
     private var isWatched: Bool { isPanelVisible || isMainWindowVisible }
 
-    func refreshNow() { structureSyncedAt = .distantPast; startLoop() }
+    func refreshNow() {
+        structureSyncedAt = .distantPast
+        floorPlanFetchedAt = [:]
+        startLoop()
+        if let currentHome { Task { await loadFloorPlan(of: currentHome) } }
+    }
 
     /// 睡眠唤醒或网络恢复后立即刷新，不等退避间隔结束。
     private func observeSystem() {
@@ -264,6 +279,29 @@ final class HomeStore {
                 cloudHistoryFetchedAt[id] = last // 网络问题，下次刷新时重试。
             } catch {} // 该属性没有云端历史，只用本机记录。
         }
+    }
+
+    // MARK: 3D 户型
+
+    /// 户型很少变动，每个家庭每小时最多读取一次；失败时沿用本机保存的户型。
+    func loadFloorPlan(of home: Home) async {
+        guard session == .signedIn, Date.now.timeIntervalSince(floorPlanFetchedAt[home.id] ?? .distantPast) > 3600 else { return }
+        floorPlanFetchedAt[home.id] = .now
+        do {
+            let plan = try await Shared.client.floorPlan(of: home)
+            guard session == .signedIn, floorPlans[home.id] != plan else { return }
+            floorPlans[home.id] = plan
+            try? JSONEncoder().encode(floorPlans).write(to: Shared.floorPlansURL, options: .atomic)
+        } catch { floorPlanFetchedAt[home.id] = nil }
+    }
+
+    func room(for planRoom: FloorPlan.Room, in home: Home) -> Room? {
+        let id = FloorPlan.linkedRoomId(for: planRoom, in: home, chosen: roomLinks["\(home.id)/\(planRoom.id)"])
+        return home.rooms.first { $0.id == id }
+    }
+    /// 传入 nil 表示不关联。
+    func link(_ planRoom: FloorPlan.Room, to room: Room?, in home: Home) {
+        roomLinks["\(home.id)/\(planRoom.id)"] = room?.id ?? ""
     }
 
     /// 读取期间被用户改动过的属性不覆盖。
@@ -433,6 +471,11 @@ final class HomeStore {
     func alertableDevices(in home: Home) -> [Device] {
         let ids = Set(home.unassignedDeviceIds + home.rooms.flatMap(\.deviceIds))
         return snapshot.devices.filter { ids.contains($0.id) && profile($0) != nil && !($0.channel != nil && isWireless($0)) }
+    }
+
+    /// 能确认亮灭的灯具。不含墙壁开关（打开不代表灯亮着）和灯组（会与成员重复）。
+    func lights(in devices: [Device]) -> [Device] {
+        devices.filter { !$0.isGroup && profile($0)?.category == "light" && $0.isOnline && isOn($0) != nil }
     }
 
     func keys(of panel: Device) -> [Device] { panel.channel == nil ? snapshot.keys(of: panel.id) : [] }

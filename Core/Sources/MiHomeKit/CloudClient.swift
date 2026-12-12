@@ -96,6 +96,13 @@ public actor CloudClient {
         return all
     }
 
+    /// 在米家 App 中创建的 3D 户型；没有创建时为 nil。只读，不修改云端户型。
+    public func floorPlan(of home: Home) async throws -> FloorPlan? {
+        FloorPlan(try await call("/3dhome/get_user_floorplan_data", [
+            "home_id": .string(home.id), "owner_uid": .string(home.ownerId),
+        ]))
+    }
+
     // MARK: 属性与动作
 
     public func read(_ ids: [PropertyID]) async throws -> [PropertyResult] {
