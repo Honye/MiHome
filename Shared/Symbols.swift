@@ -24,6 +24,14 @@ func symbolName(category: String, isOn: Bool = false) -> String {
     }
 }
 
+/// 环境读数对应的系统图标。
+func readingSymbol(_ key: String) -> String {
+    if key.hasSuffix(".temperature") { "thermometer.medium" }
+    else if key.hasSuffix(".relative-humidity") { "humidity" }
+    else if key.hasSuffix(".illumination") { "sun.max" }
+    else { "aqi.medium" }
+}
+
 func categoryName(_ category: String) -> String? {
     switch category {
     case "light": "灯具"

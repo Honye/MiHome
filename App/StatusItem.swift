@@ -19,6 +19,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         item.button?.target = self
         item.button?.action = #selector(toggle)
         popover.behavior = .transient
+        popover.hasFullSizeContent = true // 面板底色延伸到箭头
         popover.delegate = self
         let host = NSHostingController(rootView: MenuPanel { [weak self] in self?.popover.performClose(nil) }.environment(store))
         host.sizingOptions = .preferredContentSize

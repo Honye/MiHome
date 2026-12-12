@@ -35,7 +35,8 @@ struct MenuPanel: View {
             }
             Divider()
             HStack {
-                Button("打开主窗口") { close(); StatusItemController.openMain?(); NSApp.activate() }
+                Button("打开主窗口", systemImage: "macwindow") { close(); StatusItemController.openMain?(); NSApp.activate() }
+                    .labelStyle(.iconOnly).help("打开主窗口")
                 Spacer()
                 Button("设置", systemImage: "gearshape") { close(); StatusItemController.openSettings?(); NSApp.activate() }
                     .labelStyle(.iconOnly).help("设置")
@@ -44,22 +45,41 @@ struct MenuPanel: View {
             .buttonStyle(.borderless).padding(10)
         }
         .frame(width: 320)
+        // 弹出层的材质会透出深色桌面，使文字发灰、主次颠倒；垫一层窗口底色保证可读，箭头一并覆盖。
+        .background { Color(nsColor: .windowBackgroundColor).opacity(0.85).ignoresSafeArea() }
     }
 
     @ViewBuilder private var summary: some View {
         let readings = store.environmentReadings.filter { store.summaryKeys.contains($0.id) }
         if !readings.isEmpty {
-            HStack(spacing: 16) {
-                ForEach(readings.prefix(4)) { r in
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(r.control.text(for: store.values[r.control.id])).font(.title3.weight(.medium)).monospacedDigit()
-                        Text(store.snapshot.roomName(of: r.device.id) ?? r.device.name).font(.caption2).foregroundStyle(.secondary)
-                    }
-                    .help("\(r.device.name) \(r.control.title)")
-                }
+            // 等宽排列；四项时排成两行，避免房间名被截断。
+            let shown = readings.prefix(4), columns = shown.count == 4 ? 2 : shown.count
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
+                ForEach(shown) { tile($0) }
             }
-            .padding(.horizontal, 14).padding(.top, 12)
+            .padding(.horizontal, 12).padding(.top, 12)
         }
+    }
+
+    private func tile(_ r: HomeStore.Reading) -> some View {
+        let isAvailable = r.device.isOnline && !store.unreadable.contains(r.control.id)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Image(systemName: readingSymbol(r.control.key)).frame(width: 14).accessibilityHidden(true)
+                Text(store.snapshot.roomName(of: r.device.id) ?? r.device.name).lineLimit(1)
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            Text(isAvailable ? r.control.text(for: store.values[r.control.id]) : "—")
+                .font(.system(.title2, design: .rounded, weight: .semibold)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 10))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(store.snapshot.roomName(of: r.device.id) ?? r.device.name)\(r.control.title)")
+        .accessibilityValue(isAvailable ? r.control.text(for: store.values[r.control.id]) : "不可用")
+        .help("\(r.device.name) \(r.control.title)")
     }
 
     private func row(_ d: Device) -> some View {

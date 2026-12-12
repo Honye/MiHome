@@ -121,7 +121,7 @@ private struct EnvironmentSection: View {
     private func tile(_ r: HomeStore.Reading, isSelected: Bool) -> some View {
         let isAvailable = r.device.isOnline && !store.unreadable.contains(r.control.id)
         return VStack(alignment: .leading, spacing: 6) {
-            Label(r.control.title, systemImage: symbol(r.control.key)).font(.callout).foregroundStyle(.secondary)
+            Label(r.control.title, systemImage: readingSymbol(r.control.key)).font(.callout).foregroundStyle(.secondary)
             Text(isAvailable ? r.control.text(for: store.values[r.control.id]) : "不可用")
                 .font(.title2.weight(.medium)).monospacedDigit()
             Text(store.snapshot.roomName(of: r.device.id) ?? r.device.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -132,13 +132,6 @@ private struct EnvironmentSection: View {
         .overlay { if isSelected, readings.count > 1 { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor, lineWidth: 2) } }
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
-    }
-
-    private func symbol(_ key: String) -> String {
-        if key.hasSuffix(".temperature") { "thermometer.medium" }
-        else if key.hasSuffix(".relative-humidity") { "humidity" }
-        else if key.hasSuffix(".illumination") { "sun.max" }
-        else { "aqi.medium" }
     }
 
     private func load(_ r: HomeStore.Reading) async {
