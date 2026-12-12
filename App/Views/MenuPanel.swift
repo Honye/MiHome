@@ -2,36 +2,83 @@ import MiHomeKit
 import SwiftUI
 
 struct MenuPanel: View {
+    static let width: CGFloat = 320
+    private static let maxListHeight: CGFloat = 440
+
     @Environment(HomeStore.self) private var store
     let close: () -> Void
+    /// 所需尺寸（含箭头和四周边距）变化时调用；展开动画期间逐帧调用，窗口据此同步调整。
+    let onSizeChange: (CGSize) -> Void
     @State private var expanded: String?
+    /// 已展开或正在收起的设备；收起动画结束后才移除内容，否则高度会一步跳到终点。
+    @State private var mounted: Set<String> = []
+    @State private var headerHeight: CGFloat = 0
+    @State private var listHeight: CGFloat = 0
+    @State private var footerHeight: CGFloat = 0
+    @State private var insets = EdgeInsets()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if store.session == .signedIn {
-                summary
-                ScrollView {
-                    VStack(spacing: 2) {
-                        if store.favoriteDevices.isEmpty {
-                            Text("在主窗口中右键点按设备并选择“收藏”，即可在这里快速控制。")
-                                .font(.callout).foregroundStyle(.secondary).padding(12)
-                        }
-                        ForEach(store.favoriteDevices) { row($0) }
-                        scenes
-                    }
-                    .padding(8)
-                }
-                .frame(maxHeight: 440)
-                .fixedSize(horizontal: false, vertical: true)
-                if let e = store.syncError {
-                    Label("未能更新：\(e)", systemImage: "wifi.exclamationmark").font(.caption)
-                        .foregroundStyle(.secondary).padding(.horizontal, 12).padding(.bottom, 6)
-                }
-            } else {
+            header.fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { headerHeight = $0 }
+            // 中间区域填满剩余空间并靠上排列：窗口高度变化只影响底部，上方内容不移动。
+            ScrollView {
+                list.onGeometryChange(for: CGFloat.self, of: \.size.height) { listHeight = $0 }
+            }
+            .scrollDisabled(listHeight <= Self.maxListHeight)
+            .scrollIndicators(listHeight <= Self.maxListHeight ? .never : .automatic)
+            .frame(maxHeight: .infinity)
+            footer.fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { footerHeight = $0 }
+        }
+        // 不在这里固定宽度：超出窗口时会盖住边距，量到的安全区就成了零。
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onGeometryChange(for: EdgeInsets.self, of: \.safeAreaInsets) { insets = $0 }
+        // 弹出层的材质会透出深色桌面，使文字发灰、主次颠倒；垫一层窗口底色保证可读，箭头一并覆盖。
+        .background { Color(nsColor: .windowBackgroundColor).opacity(0.85).ignoresSafeArea() }
+        .onChange(of: requiredSize, initial: true) { _, size in if let size { onSizeChange(size) } }
+    }
+
+    /// 各部分都量到之后才有值：列表在滚动区域内，没有空间时不会布局，过早缩小窗口会使它一直为零。
+    private var requiredSize: CGSize? {
+        guard footerHeight > 0, store.session != .signedIn || listHeight > 0 else { return nil }
+        let height = headerHeight + min(listHeight, Self.maxListHeight) + footerHeight
+        return CGSize(width: Self.width + insets.leading + insets.trailing, height: height + insets.top + insets.bottom)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if store.session == .signedIn { summary } else {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(store.session == .signedOut(expired: true) ? "登录已失效" : "尚未登录").font(.headline)
                     Text("请在主窗口中用米家 App 扫码登录。").foregroundStyle(.secondary)
                 }.padding(14)
+            }
+        }
+    }
+
+    private var list: some View {
+        VStack(spacing: 0) {
+            if store.session == .signedIn {
+                VStack(spacing: 2) {
+                    if store.favoriteDevices.isEmpty {
+                        Text("在主窗口中右键点按设备并选择“收藏”，即可在这里快速控制。")
+                            .font(.callout).foregroundStyle(.secondary).padding(12)
+                    }
+                    ForEach(store.favoriteDevices) { row($0) }
+                    scenes
+                }
+                .padding(8)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if store.session == .signedIn, let e = store.syncError {
+                Label("未能更新：\(e)", systemImage: "wifi.exclamationmark").font(.caption)
+                    .foregroundStyle(.secondary).padding(.horizontal, 12).padding(.bottom, 6)
             }
             Divider()
             HStack {
@@ -44,9 +91,6 @@ struct MenuPanel: View {
             }
             .buttonStyle(.borderless).padding(10)
         }
-        .frame(width: 320)
-        // 弹出层的材质会透出深色桌面，使文字发灰、主次颠倒；垫一层窗口底色保证可读，箭头一并覆盖。
-        .background { Color(nsColor: .windowBackgroundColor).opacity(0.85).ignoresSafeArea() }
     }
 
     @ViewBuilder private var summary: some View {
@@ -86,9 +130,9 @@ struct MenuPanel: View {
         let p = store.profile(d)
         let keys = store.keys(of: d), isActive = store.isActive(d)
         let canExpand = !(p?.main.isEmpty ?? true) || !(p?.actions.isEmpty ?? true) || !keys.isEmpty
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                Button { withAnimation(.snappy) { expanded = expanded == d.id ? nil : d.id } } label: {
+                Button { toggle(d) } label: {
                     HStack(spacing: 10) {
                         Image(systemName: symbolName(category: p?.category ?? "", isOn: isActive))
                             .frame(width: 22).foregroundStyle(isActive ? Color.accentColor : .secondary)
@@ -108,14 +152,18 @@ struct MenuPanel: View {
                 .buttonStyle(.plain).allowsHitTesting(canExpand)
                 PowerToggle(device: d).controlSize(.small)
             }
-            if expanded == d.id, let p {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(keys) { KeyRow(key: $0) }
-                    ForEach(p.main) { ControlRow(device: d, control: $0) }
-                    if !p.actions.isEmpty { ActionButtons(device: d, actions: p.actions) }
+            Reveal(progress: expanded == d.id ? 1 : 0) {
+                if mounted.contains(d.id), let p {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(keys) { KeyRow(key: $0) }
+                        ForEach(p.main) { ControlRow(device: d, control: $0) }
+                        if !p.actions.isEmpty { ActionButtons(device: d, actions: p.actions) }
+                    }
+                    .controlSize(.small).padding(.leading, 32).padding(.top, 10)
+                    .transition(.identity)
                 }
-                .controlSize(.small).padding(.leading, 32)
             }
+            .clipped().opacity(expanded == d.id ? 1 : 0)
         }
         .padding(8)
         .background(expanded == d.id ? AnyShapeStyle(.quinary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 8))
@@ -123,6 +171,14 @@ struct MenuPanel: View {
             Button("上移") { move(d, by: -1) }.disabled(store.favorites.first == d.id)
             Button("下移") { move(d, by: 1) }.disabled(store.favorites.last == d.id)
             Button("取消收藏") { store.toggleFavorite(d) }
+        }
+    }
+
+    private func toggle(_ d: Device) {
+        let target = expanded == d.id ? nil : d.id
+        if let target { mounted.insert(target) }
+        withAnimation(.smooth(duration: 0.25)) { expanded = target } completion: {
+            mounted = mounted.filter { $0 == expanded }
         }
     }
 
@@ -153,5 +209,19 @@ struct MenuPanel: View {
                 }
             }
         }
+    }
+}
+
+/// 像抽屉一样从上往下展开：布局高度随进度逐帧变化，配合裁剪不会与下方内容重叠。
+private struct Reveal: Layout {
+    var progress: Double
+    var animatableData: Double { get { progress } set { progress = newValue } }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews.first?.sizeThatFits(.init(width: proposal.width, height: nil)) ?? .zero
+        return CGSize(width: size.width, height: size.height * max(0, progress))
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: .init(width: bounds.width, height: nil))
     }
 }

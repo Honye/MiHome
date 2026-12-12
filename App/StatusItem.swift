@@ -21,9 +21,20 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         popover.behavior = .transient
         popover.hasFullSizeContent = true // 面板底色延伸到箭头
         popover.delegate = self
-        let host = NSHostingController(rootView: MenuPanel { [weak self] in self?.popover.performClose(nil) }.environment(store))
-        host.sizingOptions = .preferredContentSize
-        popover.contentViewController = host
+        let host = NSHostingView(rootView: MenuPanel(
+            close: { [weak self] in self?.popover.performClose(nil) },
+            onSizeChange: { [weak self] in self?.resize(to: $0) }
+        ).environment(store))
+        // 高度由 resize 逐帧设置；交给系统推算会先跳到最终高度，再重新过渡。
+        host.sizingOptions = []
+        host.autoresizingMask = [.width, .height]
+        // 外面包一层普通视图，避免弹出层按内容的最小高度自行收缩。
+        let controller = NSViewController()
+        controller.view = NSView(frame: NSRect(x: 0, y: 0, width: MenuPanel.width, height: 200))
+        host.frame = controller.view.bounds
+        controller.view.addSubview(host)
+        popover.contentViewController = controller
+        popover.contentSize = controller.view.frame.size
         updateTitle()
     }
 
@@ -33,6 +44,16 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
+    }
+
+    private func resize(to required: CGSize) {
+        let size = NSSize(width: required.width.rounded(.up), height: required.height.rounded(.up))
+        guard popover.contentSize != size else { return }
+        // 展开动画由内容驱动，弹出层自带的尺寸动画会与它错位。
+        let animates = popover.animates
+        popover.animates = false
+        popover.contentSize = size
+        popover.animates = animates
     }
 
     func popoverWillShow(_ notification: Notification) { store.isPanelVisible = true }
