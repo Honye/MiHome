@@ -1,0 +1,254 @@
+import Foundation
+import Testing
+@testable import MiHomeKit
+
+@Test func rc4MatchesPublishedVector() {
+    var rc4 = RC4(key: Array("Key".utf8))
+    #expect(rc4.apply(Data("Plaintext".utf8)).map { String(format: "%02X", $0) }.joined() == "BBF316E8D940AF0AD3")
+}
+
+/// RFC 6229，40 位密钥 0102030405，偏移 1024。
+@Test func rc4DropMatchesRFC6229() {
+    var rc4 = RC4(key: [1, 2, 3, 4, 5], drop: 1024)
+    let hex = rc4.apply(Data(count: 16)).map { String(format: "%02x", $0) }.joined()
+    #expect(hex == "30abbcc7c20b01609f23ee2d5f6bb7df")
+}
+
+@Test func cipherRoundTripAndFormFields() throws {
+    let cipher = try RequestCipher(ssecurity: Data(repeating: 7, count: 16).base64EncodedString())
+    let text = #"{"名称":"客厅灯"}"#
+    #expect(cipher.decrypt(Data(cipher.encrypt(text).utf8)) == Data(text.utf8))
+    let form = cipher.form(path: "/home/x", json: text)
+    #expect(form.map(\.0) == ["data", "rc4_hash__", "signature", "ssecurity", "_nonce"])
+    #expect(Data(base64Encoded: cipher.nonce)?.count == 12)
+}
+
+@Test func formEncodingEscapesBase64() {
+    #expect(formEncode([("a", "+/= &")]) == "a=%2B%2F%3D%20%26")
+}
+
+@Test func jsonKeepsNumericTypes() throws {
+    let v = try JSONDecoder().decode(JSONValue.self, from: Data(#"[true,1,1.5,"1",9007199254740993]"#.utf8))
+    #expect(v == [true, 1, .double(1.5), "1", 9007199254740993])
+}
+
+@Test func unwrapMapsErrors() throws {
+    let cipher = try RequestCipher(ssecurity: Data(repeating: 1, count: 16).base64EncodedString())
+    let body = Data(cipher.encrypt(#"{"code":0,"result":{"ok":true}}"#).utf8)
+    #expect(try CloudClient.unwrap(body, cipher) == ["ok": true])
+    #expect(throws: MiHomeError.sessionExpired) {
+        try CloudClient.unwrap(Data(#"{"code":3,"message":"auth err"}"#.utf8), cipher)
+    }
+    #expect(throws: MiHomeError.api(code: -8, message: "bad")) {
+        try CloudClient.unwrap(Data(#"{"code":-8,"message":"bad"}"#.utf8), cipher)
+    }
+}
+
+@Test func loginOnlyFollowsXiaomiHTTPS() {
+    #expect(AccountService.xiaomiURL("https://sts.api.io.mi.com/sts?x=1") != nil)
+    #expect(AccountService.xiaomiURL("http://account.xiaomi.com/") == nil)
+    #expect(AccountService.xiaomiURL("https://evilmi.com/") == nil)
+    #expect(AccountService.xiaomiURL("https://mi.com.evil.test/") == nil)
+}
+
+@Test func credentialsNeverPrintSecrets() {
+    let c = Credentials(userId: "u", passToken: "SECRET", ssecurity: "SECRET", serviceToken: "SECRET",
+                        deviceId: "d", loggedInAt: .now, renewedAt: .now)
+    #expect(!"\(c)".contains("SECRET") && !String(reflecting: c).contains("SECRET"))
+}
+
+@Test func homeAcceptsNumericAndStringIds() throws {
+    let j: JSONValue = ["id": 12, "uid": 34, "name": "家", "dids": ["a"],
+                        "roomlist": [["id": "5", "name": "客厅", "dids": ["b", 6]]]]
+    let home = try #require(Home(j, isShared: false))
+    #expect(home.id == "12" && home.ownerId == "34" && home.rooms.first?.deviceIds == ["b", "6"])
+}
+
+private func makeSpec(_ json: String) throws -> DeviceSpec {
+    try JSONDecoder().decode(DeviceSpec.self, from: Data(json.utf8))
+}
+private let twoKeySwitch = """
+{"type":"urn:miot-spec-v2:device:switch:0000A003:x:1","description":"Switch","services":[
+ {"iid":2,"type":"urn:miot-spec-v2:service:switch:1:x:1","description":"L","properties":[{"iid":1,"type":"urn:miot-spec-v2:property:on:1:x:1","description":"On","format":"bool","access":["read","write"]}]},
+ {"iid":3,"type":"urn:miot-spec-v2:service:switch:1:x:1","description":"R","properties":[{"iid":1,"type":"urn:miot-spec-v2:property:on:1:x:1","description":"On","format":"bool","access":["read","write"]}]}]}
+"""
+
+@Test func splitChannelTargetsParentService() throws {
+    let json: JSONValue = ["did": "9.s3", "name": "右键", "extra": ["split": ["parentId": "9", "moduleId": 3]]]
+    let device = try #require(Device(json))
+    let profile = DeviceProfile(device: device, spec: try makeSpec(twoKeySwitch))
+    #expect(profile.power == PropertyID(did: "9", siid: 3, piid: 1))
+    #expect(profile.controls.count == 1)
+}
+
+@Test func splitParentHasNoMasterSwitch() throws {
+    let device = try #require(Device(["did": "9", "extra": ["split": [:]]]))
+    #expect(device.channel == nil)
+    let profile = DeviceProfile(device: device, spec: try makeSpec(twoKeySwitch), channelServices: [2, 3])
+    #expect(profile.power == nil && profile.controls.isEmpty)
+}
+
+@Test func infraredDeviceIsStateless() throws {
+    let spec = try makeSpec("""
+    {"type":"urn:miot-spec-v2:device:air-conditioner:0000A004:miir:1","description":"AC","services":[
+     {"iid":2,"type":"urn:miot-spec-v2:service:ir-aircondition-control:1:x:1","description":"IR",
+      "properties":[{"iid":1,"type":"urn:miot-spec-v2:property:ir-mode:1:x:1","description":"Mode","format":"uint8","access":["write"],"value-list":[{"value":0,"description":"Cool"}]}],
+      "actions":[{"iid":6,"type":"urn:miot-spec-v2:action:turn-on:1:x:1","description":"On","in":[]}]}]}
+    """)
+    let device = try #require(Device(["did": "ir.1"]))
+    let p = DeviceProfile(device: device, spec: spec, names: ["service:002:property:001:valuelist:000": "制冷"])
+    #expect(p.isStateless && p.power == nil)
+    #expect(p.main.first?.options.first?.title == "制冷")
+    #expect(p.actions.map(\.name) == ["turn-on"])
+}
+
+@Test func snapshotRoundTripsValues() throws {
+    var s = HomeSnapshot()
+    s.values = [PropertyID(did: "a", siid: 2, piid: 1): true]
+    let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).json")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try s.save(to: url)
+    #expect(HomeSnapshot.load(from: url)?.values == s.values)
+}
+
+private let lamp = PropertyID(did: "a", siid: 2, piid: 1)
+private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+@Test func ruleWaitsForHoldThenFiresOnce() {
+    var rule = AlertRule(deviceId: "a", property: lamp, trigger: .equals(1))
+    rule.holdMinutes = 5
+    var engine = RuleEngine()
+    func at(_ m: Double, _ met: Bool?, quiet: Bool = false) -> Int {
+        engine.evaluate([rule], now: t0 + m * 60, isQuiet: quiet) { _ in met }.count
+    }
+    #expect(at(0, true) == 0 && at(4, true) == 0 && at(5, true) == 1 && at(6, true) == 0)
+    #expect(at(7, false) == 0 && at(8, true) == 0 && at(13, true) == 1)
+}
+
+@Test func ruleRepeatsAndDefersDuringQuietHours() {
+    var rule = AlertRule(deviceId: "a", property: lamp, trigger: .above(30))
+    rule.repeatMinutes = 10
+    var engine = RuleEngine()
+    #expect(engine.evaluate([rule], now: t0, isQuiet: true) { _ in true }.isEmpty)
+    #expect(engine.evaluate([rule], now: t0 + 60, isQuiet: false) { _ in true }.count == 1)
+    #expect(engine.evaluate([rule], now: t0 + 600, isQuiet: false) { _ in true }.isEmpty)
+    #expect(engine.evaluate([rule], now: t0 + 660, isQuiet: false) { _ in true }.count == 1)
+}
+
+@Test func ruleRestartsHoldAfterSleep() {
+    var rule = AlertRule(deviceId: "a", property: lamp, trigger: .equals(1))
+    rule.holdMinutes = 5
+    var engine = RuleEngine()
+    _ = engine.evaluate([rule], now: t0, isQuiet: false) { _ in true }
+    #expect(engine.evaluate([rule], now: t0 + 7200, isQuiet: false) { _ in true }.isEmpty)
+}
+
+@Test func ruleConditionIsUnknownWhenOffline() {
+    let hot = AlertRule(deviceId: "a", property: lamp, trigger: .above(30))
+    #expect(hot.isMet(value: 31, isOnline: true) == true)
+    #expect(hot.isMet(value: 31, isOnline: false) == nil && hot.isMet(value: nil, isOnline: true) == nil)
+    #expect(AlertRule(deviceId: "a", property: nil, trigger: .offline).isMet(value: nil, isOnline: false) == true)
+    #expect(AlertRule(deviceId: "a", property: lamp, trigger: .equals(0)).isMet(value: false, isOnline: true) == true)
+}
+
+@Test func quietHoursCrossMidnight() {
+    var q = QuietHours(); q.isEnabled = true
+    var utc = Calendar(identifier: .gregorian); utc.timeZone = .gmt
+    func at(_ h: Int) -> Bool { q.contains(Date(timeIntervalSince1970: Double(h * 3600)), calendar: utc) }
+    #expect(at(23) && at(3) && !at(7) && !at(12))
+}
+
+@Test func historyAggregatesGapsAndEnergy() async throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).sqlite")
+    defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + s) } }
+    let store = try HistoryStore(url: url)
+    let start = Date(timeIntervalSince1970: 1_800_000_000 / 86400 * 86400)
+    // 一小时恒定 1000W，随后两小时空缺，再补一个点。
+    for i in 0...12 { try await store.record([lamp: 1000], at: start + Double(i * 300)) }
+    try await store.record([lamp: 500], at: start + 3 * 3600)
+    let points = try await store.series(lamp, from: start, to: start + 86400, bucket: 300, timeZone: .gmt)
+    #expect(points.count == 14 && points.last?.segment == 1)
+    var utc = Calendar(identifier: .gregorian); utc.timeZone = .gmt
+    let energy = try await store.dailyEnergy(power: lamp, from: start, to: start + 86400, calendar: utc)
+    #expect(energy.count == 1 && abs(energy[0].kWh - 1) < 0.0001)
+    try await store.record([lamp: 1], at: start + 400 * 86400)
+    #expect(try await store.series(lamp, from: start, to: start + 86400, bucket: 300).isEmpty)
+}
+
+@Test func devicesSortByRoomThenName() throws {
+    var s = HomeSnapshot()
+    s.homes = [try #require(Home(["id": 1, "uid": 1, "dids": ["x"], "roomlist": [
+        ["id": 1, "name": "甲", "dids": ["c", "b"]], ["id": 2, "name": "乙", "dids": ["a"]]]], isShared: false))]
+    let devices = ["x", "a", "b", "c"].compactMap { Device(["did": .string($0), "name": .string($0)]) }
+    #expect(s.sorted(devices).map(\.id) == ["b", "c", "a", "x"])
+}
+
+// MARK: 会话续期与重试
+
+private final class FakeCloud: CredentialStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var saved: Credentials?
+    private var log: [String] = []
+    private var renewals = 0
+
+    init(token: String) {
+        saved = Credentials(userId: "1", passToken: "p", ssecurity: Data(repeating: 3, count: 16).base64EncodedString(),
+                            serviceToken: token, deviceId: "d", loggedInAt: .now, renewedAt: .now)
+    }
+    func load() throws -> Credentials? { lock.withLock { saved } }
+    func save(_ c: Credentials) throws { lock.withLock { saved = c } }
+    func clear() throws { lock.withLock { saved = nil } }
+    var requests: [String] { lock.withLock { log } }
+    var renewCount: Int { lock.withLock { renewals } }
+
+    func client(respond: @escaping @Sendable (_ cookie: String, _ count: Int) throws -> (Int, String)) -> CloudClient {
+        CloudClient(store: self) { old in
+            self.lock.withLock { self.renewals += 1 }
+            try await Task.sleep(for: .milliseconds(30))
+            var new = old; new.serviceToken = "new"; return new
+        } transport: { request in
+            let cookie = request.value(forHTTPHeaderField: "Cookie") ?? ""
+            let count = self.lock.withLock { self.log.append(request.url!.path); return self.log.count }
+            let (status, body) = try respond(cookie, count)
+            return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        }
+    }
+}
+private let okRead = #"{"code":0,"result":[{"did":"a","siid":2,"piid":1,"code":0,"value":true}]}"#
+
+@Test func expiredSessionRenewsOnceAndRetries() async throws {
+    let cloud = FakeCloud(token: "old")
+    let client = cloud.client { cookie, _ in cookie.contains("serviceToken=new") ? (200, okRead) : (401, "") }
+    async let first = client.read([lamp])
+    async let second = client.read([lamp])
+    let results = try await (first, second)
+    #expect(results.0.first?.value == true && results.1.first?.value == true)
+    #expect(cloud.renewCount == 1)
+    #expect(try cloud.load()?.serviceToken == "new")
+}
+
+@Test func controlIsNotResentAfterNetworkLoss() async throws {
+    let cloud = FakeCloud(token: "ok")
+    let client = cloud.client { _, _ in throw URLError(.networkConnectionLost) }
+    await #expect(throws: URLError.self) { _ = try await client.write(lamp, value: true) }
+    #expect(cloud.requests.count == 1)
+    await #expect(throws: URLError.self) { _ = try await client.read([lamp]) }
+    #expect(cloud.requests.count == 3)
+}
+
+@Test func unconfirmedWriteIsReported() async throws {
+    let cloud = FakeCloud(token: "ok")
+    // 云端仅表示已下发，设备状态始终没有变化。
+    let client = cloud.client { _, n in
+        n == 1 ? (200, #"{"code":0,"result":[{"did":"a","siid":2,"piid":1,"code":1}]}"#)
+               : (200, okRead.replacingOccurrences(of: "true", with: "false"))
+    }
+    await #expect(throws: MiHomeError.unconfirmed) { try await client.writeConfirmed(lamp, value: true) }
+}
+
+@Test func offlineWriteFails() async throws {
+    let client = FakeCloud(token: "ok").client { _, _ in
+        (200, #"{"code":0,"result":[{"did":"a","siid":2,"piid":1,"code":-704042011}]}"#)
+    }
+    await #expect { try await client.writeConfirmed(lamp, value: true) } throws: { $0.localizedDescription == "设备离线" }
+}

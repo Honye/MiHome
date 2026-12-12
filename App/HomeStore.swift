@@ -1,0 +1,450 @@
+import AppKit
+import MiHomeKit
+import Network
+import Observation
+import WidgetKit
+
+/// 主应用的唯一状态来源：登录、同步、乐观更新与刷新节奏。
+@MainActor @Observable
+final class HomeStore {
+    enum Session: Equatable { case loading, signedOut(expired: Bool), signedIn }
+
+    private(set) var session: Session = .loading
+    private(set) var snapshot = HomeSnapshot()
+    private(set) var values: [PropertyID: JSONValue] = [:]
+    /// 最近一次读取失败的属性（离线或无权限）。
+    private(set) var unreadable: Set<PropertyID> = []
+    private(set) var busy: Set<PropertyID> = []
+    /// 正在执行动作（如窗帘、扫地机）的设备。
+    private(set) var performing: Set<String> = []
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
+    @ObservationIgnored private var isNetworkUp = true
+    private(set) var errors: [String: String] = [:]
+    private(set) var valuesUpdatedAt: Date?
+    /// 显示的是缓存或较早的状态：启动后尚未刷新，或连续刷新失败。
+    private(set) var isStale = true
+    private(set) var syncError: String?
+    private(set) var runningScene: String?
+    private(set) var isSyncing = false
+
+    private(set) var qrImage: NSImage?
+    private(set) var loginError: String?
+
+    var favorites: [String] { didSet { Shared.favorites = favorites; WidgetCenter.shared.reloadAllTimelines() } }
+    var offersFavoritesOnly = Shared.offersFavoritesOnly { didSet { Shared.offersFavoritesOnly = offersFavoritesOnly } }
+    /// 菜单栏摘要里显示的读数，格式 did/siid/piid。
+    var summaryKeys: [String] { didSet { UserDefaults.standard.set(summaryKeys, forKey: "summary") } }
+    var homeId: String? { didSet { UserDefaults.standard.set(homeId, forKey: "home") } }
+
+    var menuBarKey: String? { didSet { UserDefaults.standard.set(menuBarKey, forKey: "menuBar") } }
+    private(set) var presets: [DevicePreset] = Shared.presets()
+    private(set) var runningPreset: UUID?
+    /// 最近成功执行的场景或预设，几秒后清除。
+    private(set) var lastCompleted: String?
+
+    let alerts = Alerts()
+    let history: HistoryStore?
+    private(set) var historyError: String?
+    private var lastSample = Date.distantPast
+    private var valuesSavedAt = Date.distantPast
+    private var onlineCheckedAt = Date.distantPast
+    /// 菜单栏应用需要持续刷新，避免被系统的 App Nap 暂停；不阻止 Mac 睡眠。
+    private let activity = ProcessInfo.processInfo.beginActivity(
+        options: .userInitiatedAllowingIdleSystemSleep, reason: "刷新米家设备状态")
+
+    private var loop: Task<Void, Never>?
+    private var loginTask: Task<Void, Never>?
+    private var writeGeneration: [PropertyID: Int] = [:]
+    private var structureSyncedAt = Date.distantPast
+
+    init() {
+        let d = UserDefaults.standard
+        // 早期版本把收藏存在主应用自己的设置里，迁移到共享位置。
+        if let old = d.stringArray(forKey: "favorites") {
+            if Shared.favorites.isEmpty { Shared.favorites = old }
+            d.removeObject(forKey: "favorites")
+        }
+        favorites = Shared.favorites
+        summaryKeys = d.stringArray(forKey: "summary") ?? []
+        homeId = d.string(forKey: "home")
+        menuBarKey = d.string(forKey: "menuBar")
+        do { history = try HistoryStore(url: Shared.container.appending(path: "history.sqlite")) }
+        catch { history = nil; historyError = error.localizedDescription }
+        snapshot = Shared.snapshot()
+        values = snapshot.values
+        valuesUpdatedAt = snapshot.updatedAt
+        do {
+            if try Shared.store.load() != nil { session = .signedIn; startLoop() }
+            else { session = .signedOut(expired: false) }
+        } catch {
+            session = .signedOut(expired: false)
+            loginError = error.localizedDescription
+        }
+        observeSystem()
+    }
+
+    // MARK: 登录
+
+    func beginLogin() {
+        loginTask?.cancel()
+        loginError = nil
+        qrImage = nil
+        loginTask = Task {
+            do {
+                let account = AccountService()
+                let code = try await account.requestQRCode()
+                qrImage = NSImage(data: code.imageData)
+                let credentials = try await account.waitForScan(code)
+                try Task.checkCancellation()
+                try Shared.store.save(credentials)
+                qrImage = nil
+                session = .signedIn
+                structureSyncedAt = .distantPast
+                startLoop()
+            } catch is CancellationError {
+            } catch let error as URLError where error.code == .cancelled {
+            } catch {
+                qrImage = nil
+                loginError = error.localizedDescription
+            }
+        }
+    }
+
+    func cancelLogin() { loginTask?.cancel() }
+
+    func signOut() {
+        loop?.cancel()
+        do { try Shared.store.clear() } catch { syncError = error.localizedDescription; return }
+        try? FileManager.default.removeItem(at: Shared.snapshotURL)
+        try? FileManager.default.removeItem(at: Shared.presetsURL)
+        presets = []
+        snapshot = HomeSnapshot(); values = [:]; valuesUpdatedAt = nil; errors = [:]; unreadable = []
+        session = .signedOut(expired: false)
+        reloadExtensions()
+    }
+
+    // MARK: 刷新
+
+    /// 主窗口被完全遮住或最小化时不算可见。
+    var isMainWindowVisible = true {
+        didSet { if isMainWindowVisible, !oldValue, session == .signedIn { startLoop() } }
+    }
+    var isPanelVisible = false {
+        didSet { if isPanelVisible, !oldValue, session == .signedIn { startLoop() } }
+    }
+    private var isWatched: Bool { isPanelVisible || isMainWindowVisible }
+
+    func refreshNow() { structureSyncedAt = .distantPast; startLoop() }
+
+    /// 睡眠唤醒或网络恢复后立即刷新，不等退避间隔结束。
+    private func observeSystem() {
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.resumeAfterInterruption() }
+        }
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let isUp = path.status == .satisfied
+            Task { @MainActor in
+                guard let self else { return }
+                let recovered = isUp && !self.isNetworkUp
+                self.isNetworkUp = isUp
+                if recovered { self.resumeAfterInterruption() }
+            }
+        }
+        pathMonitor.start(queue: .global(qos: .utility))
+    }
+
+    private func resumeAfterInterruption() {
+        guard session == .signedIn else { return }
+        if Date.now.timeIntervalSince(valuesUpdatedAt ?? .distantPast) > 120 { isStale = true }
+        onlineCheckedAt = .distantPast
+        startLoop()
+    }
+
+    private func startLoop() {
+        loop?.cancel()
+        loop = Task {
+            var failures = 0
+            while !Task.isCancelled, session == .signedIn {
+                do {
+                    try await sync()
+                    failures = 0
+                    syncError = nil
+                    if isStale { isStale = false }
+                } catch is CancellationError { return
+                } catch let error as URLError where error.code == .cancelled { return
+                } catch MiHomeError.sessionExpired, MiHomeError.notLoggedIn {
+                    session = .signedOut(expired: true)
+                    reloadExtensions()
+                    return
+                } catch {
+                    failures += 1
+                    syncError = error.localizedDescription
+                    isStale = Date.now.timeIntervalSince(valuesUpdatedAt ?? .distantPast) > 120
+                }
+                let base: Double = isWatched ? 10 : 60
+                try? await Task.sleep(for: .seconds(min(300, base * pow(2, Double(min(failures, 5))))))
+            }
+        }
+    }
+
+    private func sync() async throws {
+        isSyncing = true
+        defer { isSyncing = false }
+        if Date.now.timeIntervalSince(structureSyncedAt) > 600 {
+            var fresh = try await HomeSnapshot.fetchStructure(client: Shared.client, specs: Shared.specs)
+            try Task.checkCancellation()
+            fresh.values = values
+            fresh.updatedAt = valuesUpdatedAt
+            // 描述服务暂时不可用时沿用已有的界面模型。
+            for d in fresh.devices where fresh.profiles[d.id] == nil { fresh.profiles[d.id] = snapshot.profiles[d.id] }
+            snapshot = fresh
+            structureSyncedAt = .now
+            onlineCheckedAt = .now
+            try? snapshot.save(to: Shared.snapshotURL)
+            MiHomeShortcuts.updateAppShortcutParameters()
+        } else if Date.now.timeIntervalSince(onlineCheckedAt) > 60 {
+            let fresh = try await Shared.client.devices(in: snapshot.homes)
+            try Task.checkCancellation()
+            let byId = Dictionary(fresh.map { ($0.id, $0) }) { a, _ in a }
+            let devices = snapshot.devices.map { byId[$0.id] ?? $0 }
+            if devices != snapshot.devices { snapshot.devices = devices }
+            onlineCheckedAt = .now
+        }
+        try await readValues(snapshot.profiles.values.flatMap(\.controls).filter { $0.isReadable && !$0.isAdvanced }.map(\.id))
+        valuesUpdatedAt = .now
+        if Date.now.timeIntervalSince(valuesSavedAt) > 300 { saveValues() }
+        alerts.evaluate(self)
+        await recordHistory()
+    }
+
+    /// 状态只用于下次启动时先显示内容，不必每次刷新都写盘。
+    func saveValues() {
+        guard session == .signedIn, let valuesUpdatedAt else { return }
+        valuesSavedAt = .now
+        var copy = snapshot
+        copy.values = values
+        copy.updatedAt = valuesUpdatedAt
+        try? copy.save(to: Shared.snapshotURL)
+    }
+
+    private func recordHistory() async {
+        guard let history, Date.now.timeIntervalSince(lastSample) >= 295 else { return }
+        lastSample = .now
+        let online = Set(snapshot.devices.filter(\.isOnline).map(\.id))
+        var sample: [PropertyID: Double] = [:]
+        for r in trackedReadings where online.contains(r.device.id) && !unreadable.contains(r.control.id) {
+            sample[r.control.id] = values[r.control.id]?.numericValue
+        }
+        do { try await history.record(sample); historyError = nil } catch { historyError = error.localizedDescription }
+    }
+
+    /// 读取期间被用户改动过的属性不覆盖。
+    private func readValues(_ ids: [PropertyID]) async throws {
+        let unique = Array(Set(ids))
+        let before = writeGeneration
+        let results = try await Shared.client.read(unique)
+        try Task.checkCancellation()
+        let powers = Set(snapshot.profiles.values.compactMap(\.power))
+        var powerChanged = false
+        for r in results where !busy.contains(r.id) && writeGeneration[r.id] == before[r.id] {
+            if r.code == 0, let v = r.value {
+                if powers.contains(r.id), values[r.id].map({ !$0.matches(v) }) ?? true { powerChanged = true }
+                if values[r.id] != v { values[r.id] = v }
+                unreadable.remove(r.id)
+            } else if r.code != 0 {
+                unreadable.insert(r.id)
+            }
+        }
+        if powerChanged { reloadExtensions() }
+    }
+
+    func loadDetails(of device: Device) async {
+        guard let p = profile(device) else { return }
+        try? await readValues(p.controls.filter(\.isReadable).map(\.id))
+    }
+
+    private func reloadExtensions() {
+        ControlCenter.shared.reloadAllControls()
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    // MARK: 操作
+
+    func set(_ id: PropertyID, to value: JSONValue, on device: Device) {
+        let old = values[id]
+        let generation = (writeGeneration[id] ?? 0) + 1
+        writeGeneration[id] = generation
+        let isReadable = profile(device)?.controls.first { $0.id == id }?.isReadable ?? true
+        if isReadable { values[id] = value }
+        busy.insert(id)
+        errors[device.id] = nil
+        Task {
+            var failure: Error?
+            do {
+                if isReadable { try await Shared.client.writeConfirmed(id, value: value) }
+                else { _ = try await Shared.client.write(id, value: value) }
+            } catch { failure = error }
+            // 已有更新的操作时，由它负责收尾。
+            guard writeGeneration[id] == generation else { return }
+            busy.remove(id)
+            if let failure {
+                values[id] = old
+                errors[device.id] = failure.localizedDescription
+            }
+            if profile(device)?.power == id { reloadExtensions() }
+            // 开关一台设备常会影响同设备的其他属性（如分组灯、空调模式）。
+            if let p = profile(device) { try? await readValues(p.controls.filter { $0.isReadable && !$0.isAdvanced }.map(\.id)) }
+        }
+    }
+
+    func perform(_ action: DeviceAction, on device: Device) {
+        errors[device.id] = nil
+        performing.insert(device.id)
+        Task {
+            defer { performing.remove(device.id) }
+            do {
+                try await Shared.client.perform(did: action.did, siid: action.siid, aiid: action.aiid)
+                try? await Task.sleep(for: .seconds(1))
+                await loadDetails(of: device)
+            } catch { errors[device.id] = error.localizedDescription }
+        }
+    }
+
+    func run(_ scene: HomeScene) {
+        guard runningScene == nil else { return }
+        runningScene = scene.id
+        errors[scene.id] = nil
+        Task {
+            do { try await Shared.client.run(scene); markCompleted(scene.id); try? await Task.sleep(for: .seconds(1)); startLoop() }
+            catch { errors[scene.id] = error.localizedDescription }
+            runningScene = nil
+        }
+    }
+
+    // MARK: 预设
+
+    func savePreset(named name: String, for device: Device) -> Bool {
+        guard let p = profile(device),
+              let preset = DevicePreset(name: name, device: device, profile: p, values: values) else { return false }
+        return storePresets(presets + [preset])
+    }
+    func deletePreset(_ preset: DevicePreset) { _ = storePresets(presets.filter { $0.id != preset.id }) }
+
+    private func storePresets(_ new: [DevicePreset]) -> Bool {
+        do {
+            try JSONEncoder().encode(new).write(to: Shared.presetsURL, options: .atomic)
+            presets = new
+            MiHomeShortcuts.updateAppShortcutParameters()
+            reloadExtensions()
+            return true
+        } catch { syncError = error.localizedDescription; return false }
+    }
+
+    private func markCompleted(_ id: String) {
+        lastCompleted = id
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if lastCompleted == id { lastCompleted = nil }
+        }
+    }
+
+    func run(_ preset: DevicePreset) {
+        guard runningPreset == nil else { return }
+        runningPreset = preset.id
+        let key = preset.id.uuidString
+        errors[key] = nil
+        errors[preset.deviceId] = nil
+        Task {
+            do { try await preset.apply(with: Shared.client); markCompleted(key) } catch {
+                errors[key] = error.localizedDescription
+                errors[preset.deviceId] = error.localizedDescription
+            }
+            if let d = snapshot.devices.first(where: { $0.id == preset.deviceId }) { await loadDetails(of: d) }
+            runningPreset = nil
+        }
+    }
+
+    // MARK: 查询
+
+    func profile(_ device: Device) -> DeviceProfile? { snapshot.profiles[device.id] }
+
+    var currentHome: Home? {
+        snapshot.homes.first { $0.id == homeId } ?? snapshot.homes.max { count($0) < count($1) }
+    }
+    private func count(_ h: Home) -> Int { h.rooms.reduce(h.unassignedDeviceIds.count) { $0 + $1.deviceIds.count } }
+
+    /// 按键已拆分成单独条目的面板本身没有可显示内容，不列出。
+    private func isListed(_ d: Device) -> Bool {
+        guard let p = profile(d), p.controls.isEmpty, p.actions.isEmpty else { return true }
+        return !snapshot.devices.contains { $0.channel?.parentId == d.id }
+    }
+    func devices(in home: Home) -> [Device] {
+        let ids = Set(home.unassignedDeviceIds + home.rooms.flatMap(\.deviceIds))
+        return snapshot.devices.filter { ids.contains($0.id) && isListed($0) }
+    }
+    func devices(in room: Room) -> [Device] {
+        snapshot.devices.filter { room.deviceIds.contains($0.id) && isListed($0) }
+    }
+    var favoriteDevices: [Device] { favorites.compactMap { id in snapshot.devices.first { $0.id == id } } }
+
+    func isFavorite(_ d: Device) -> Bool { favorites.contains(d.id) }
+    func toggleFavorite(_ d: Device) {
+        if let i = favorites.firstIndex(of: d.id) { favorites.remove(at: i) } else { favorites.append(d.id) }
+    }
+
+    func isBusy(_ d: Device) -> Bool { performing.contains(d.id) || profile(d)?.controls.contains { busy.contains($0.id) } ?? false }
+
+    func isOn(_ d: Device) -> Bool? { profile(d)?.power.flatMap { values[$0]?.boolValue } }
+
+    /// 设备卡片上的一行说明。墙壁开关常与灯具同名，因此标明类型。
+    func statusText(_ d: Device) -> String {
+        if let e = errors[d.id] { return e }
+        if isBusy(d) { return "正在执行…" }
+        var text = plainStatus(d)
+        if isStale, !text.isEmpty, d.isOnline, profile(d)?.isStateless == false { text = "上次：\(text)" }
+        guard profile(d)?.category == "switch" else { return text }
+        return text.isEmpty ? "按键面板" : "墙壁开关 · \(text)"
+    }
+
+    private func plainStatus(_ d: Device) -> String {
+        if !d.isOnline { return "离线" }
+        guard let p = profile(d) else { return "暂不支持" }
+        if p.isStateless { return "红外设备，无法获知状态" }
+        let readable = p.controls.filter { $0.isReadable && !$0.isAdvanced }
+        if !readable.isEmpty, readable.allSatisfy({ unreadable.contains($0.id) }) { return "无权读取状态" }
+        func text(_ key: String) -> String? {
+            readable.first { $0.key.hasSuffix(key) }.flatMap { c in values[c.id].map { c.text(for: $0) } }
+        }
+        let on = isOn(d)
+        if on == false { return "已关闭" }
+        let parts = switch p.category {
+        case "light": [text(".brightness")]
+        case "air-conditioner": [text(".mode"), text(".target-temperature")]
+        case "fan": [text(".fan-level")]
+        case "speaker": [text(".volume").map { "音量 \($0)" }]
+        case "curtain", "airer": [text(".target-position"), text(".status")]
+        default: p.power == nil ? p.readings.prefix(2).map { c in values[c.id].map { c.text(for: $0) } } : []
+        }
+        let detail = parts.compactMap(\.self).joined(separator: " · ")
+        return !detail.isEmpty ? detail : (on == true ? "已打开" : "")
+    }
+
+    struct Reading: Identifiable { let id: String; let device: Device; let control: DeviceControl }
+    private func readings(_ suffixes: [String]) -> [Reading] {
+        snapshot.devices.flatMap { d in
+            (profile(d)?.controls ?? []).filter { c in
+                c.kind == .reading && suffixes.contains { c.key.hasSuffix($0) }
+            }.map { Reading(id: "\(d.id)/\($0.id.siid)/\($0.id.piid)", device: d, control: $0) }
+        }
+    }
+    private static let environment = [".temperature", ".relative-humidity", ".pm2.5-density", ".co2-density", ".illumination"]
+    var environmentReadings: [Reading] { readings(Self.environment) }
+    /// 会记录历史的读数。
+    var trackedReadings: [Reading] { environmentReadings + readings([".electric-power", ".power-consumption"]) }
+
+    var menuBarText: String? {
+        guard let key = menuBarKey, let r = environmentReadings.first(where: { $0.id == key }),
+              r.device.isOnline, !unreadable.contains(r.control.id), let v = values[r.control.id] else { return nil }
+        return r.control.text(for: v)
+    }
+}

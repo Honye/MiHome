@@ -1,0 +1,398 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		BCEAEADF927441E488AB77BB /* MiHomeKit in Frameworks */ = {isa = PBXBuildFile; productRef = BACA9D9D658E54FFD644F06D /* MiHomeKit */; };
+		E1B44E7B53CA0D891F6EEFC9 /* MiHomeControls.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5A6B3B4B50F23925AF72B46B /* MiHomeControls.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		F2BDCAD31E379FB865763C64 /* MiHomeKit in Frameworks */ = {isa = PBXBuildFile; productRef = A40CABC68D0DBDE87EED14C7 /* MiHomeKit */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		F56EC2AB97D604832D90F639 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = CD8EB6824469F99575870D6F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 49FBC8F21C517E6B9569BCB7;
+			remoteInfo = MiHomeControls;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		F210E321D18EC88515188CB0 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				E1B44E7B53CA0D891F6EEFC9 /* MiHomeControls.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		0BF6A2359E155CA17A1EB2FB /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
+		57B6C2AD9ADFDE5C56CAD19B /* Controls-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Controls-Info.plist"; sourceTree = "<group>"; };
+		5A6B3B4B50F23925AF72B46B /* MiHomeControls.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MiHomeControls.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		87BCC5DB401AB0BF8F177548 /* Controls.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Controls.entitlements; sourceTree = "<group>"; };
+		A7BF772829D37B03A58B08B7 /* MiHomeMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MiHomeMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		38E28817AE2EA066AC719351 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		9A1DE707B193D09EA4D50EF9 /* Controls */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Controls;
+			sourceTree = "<group>";
+		};
+		B41EC06981716C1DAAC9F1FD /* App */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		38B90DFBE6068DB658BCB745 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BCEAEADF927441E488AB77BB /* MiHomeKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		85534E7464602E70A531883E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F2BDCAD31E379FB865763C64 /* MiHomeKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		569F18135AFC653A331B966A /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A7BF772829D37B03A58B08B7 /* MiHomeMac.app */,
+				5A6B3B4B50F23925AF72B46B /* MiHomeControls.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		5B8B8FAE883B79355597558F = {
+			isa = PBXGroup;
+			children = (
+				B41EC06981716C1DAAC9F1FD /* App */,
+				9A1DE707B193D09EA4D50EF9 /* Controls */,
+				38E28817AE2EA066AC719351 /* Shared */,
+				C0844E02E25FFF859D5449E8 /* Config */,
+				569F18135AFC653A331B966A /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		C0844E02E25FFF859D5449E8 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				0BF6A2359E155CA17A1EB2FB /* App.entitlements */,
+				87BCC5DB401AB0BF8F177548 /* Controls.entitlements */,
+				57B6C2AD9ADFDE5C56CAD19B /* Controls-Info.plist */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		49FBC8F21C517E6B9569BCB7 /* MiHomeControls */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3AA14656B93B5DE53680C775 /* Build configuration list for PBXNativeTarget "MiHomeControls" */;
+			buildPhases = (
+				AB66C3BB934EAAA953A7541F /* Sources */,
+				38B90DFBE6068DB658BCB745 /* Frameworks */,
+				94EC05FFF92FFF1AA87D60F7 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				38E28817AE2EA066AC719351 /* Shared */,
+				9A1DE707B193D09EA4D50EF9 /* Controls */,
+			);
+			name = MiHomeControls;
+			packageProductDependencies = (
+				BACA9D9D658E54FFD644F06D /* MiHomeKit */,
+			);
+			productName = MiHomeControls;
+			productReference = 5A6B3B4B50F23925AF72B46B /* MiHomeControls.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		F3BB7202B97C1DD308FE5232 /* MiHomeMac */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 762FBA5D3480288F49D4E254 /* Build configuration list for PBXNativeTarget "MiHomeMac" */;
+			buildPhases = (
+				745A7D77C470FA48948A9BD7 /* Sources */,
+				85534E7464602E70A531883E /* Frameworks */,
+				ECCA79C18A0C7794417E7F94 /* Resources */,
+				F210E321D18EC88515188CB0 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5DEB15852180E79FB7C2B9DC /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				38E28817AE2EA066AC719351 /* Shared */,
+				B41EC06981716C1DAAC9F1FD /* App */,
+			);
+			name = MiHomeMac;
+			packageProductDependencies = (
+				A40CABC68D0DBDE87EED14C7 /* MiHomeKit */,
+			);
+			productName = MiHomeMac;
+			productReference = A7BF772829D37B03A58B08B7 /* MiHomeMac.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		CD8EB6824469F99575870D6F /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2720;
+			};
+			buildConfigurationList = F7AA644BE36A2794B275E98D /* Build configuration list for PBXProject "MiHomeMac" */;
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				"zh-Hans",
+				Base,
+			);
+			mainGroup = 5B8B8FAE883B79355597558F;
+			packageReferences = (
+				D65FD783EF5EF75730E2A818 /* XCLocalSwiftPackageReference "Core" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 569F18135AFC653A331B966A /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F3BB7202B97C1DD308FE5232 /* MiHomeMac */,
+				49FBC8F21C517E6B9569BCB7 /* MiHomeControls */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		94EC05FFF92FFF1AA87D60F7 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		ECCA79C18A0C7794417E7F94 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		745A7D77C470FA48948A9BD7 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AB66C3BB934EAAA953A7541F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		5DEB15852180E79FB7C2B9DC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 49FBC8F21C517E6B9569BCB7 /* MiHomeControls */;
+			targetProxy = F56EC2AB97D604832D90F639 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		23803246A913439B00F93C36 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/Controls.entitlements;
+				INFOPLIST_FILE = "Config/Controls-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "米家";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.imarkr.MiHome.Controls;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		41D5AF91471A5E99E5621289 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				INFOPLIST_KEY_CFBundleDisplayName = "米家";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.lifestyle";
+				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.imarkr.MiHome;
+			};
+			name = Release;
+		};
+		44F2086898BEF9448076F578 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				INFOPLIST_KEY_CFBundleDisplayName = "米家";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.lifestyle";
+				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.imarkr.MiHome;
+			};
+			name = Debug;
+		};
+		99EFD9618A02E6037CE52737 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_LANGUAGE = "zh-Hans";
+				DEVELOPMENT_TEAM = JUWHF23XW6;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		CCE2D64288EE6E7C19DF5AFF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/Controls.entitlements;
+				INFOPLIST_FILE = "Config/Controls-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "米家";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.imarkr.MiHome.Controls;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		F83B041DB11F2960EA60E0E8 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_LANGUAGE = "zh-Hans";
+				DEVELOPMENT_TEAM = JUWHF23XW6;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.1.0;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		3AA14656B93B5DE53680C775 /* Build configuration list for PBXNativeTarget "MiHomeControls" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				23803246A913439B00F93C36 /* Debug */,
+				CCE2D64288EE6E7C19DF5AFF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		762FBA5D3480288F49D4E254 /* Build configuration list for PBXNativeTarget "MiHomeMac" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				44F2086898BEF9448076F578 /* Debug */,
+				41D5AF91471A5E99E5621289 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F7AA644BE36A2794B275E98D /* Build configuration list for PBXProject "MiHomeMac" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F83B041DB11F2960EA60E0E8 /* Debug */,
+				99EFD9618A02E6037CE52737 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		D65FD783EF5EF75730E2A818 /* XCLocalSwiftPackageReference "Core" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Core;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A40CABC68D0DBDE87EED14C7 /* MiHomeKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D65FD783EF5EF75730E2A818 /* XCLocalSwiftPackageReference "Core" */;
+			productName = MiHomeKit;
+		};
+		BACA9D9D658E54FFD644F06D /* MiHomeKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D65FD783EF5EF75730E2A818 /* XCLocalSwiftPackageReference "Core" */;
+			productName = MiHomeKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = CD8EB6824469F99575870D6F /* Project object */;
+}
