@@ -5,7 +5,7 @@ public struct FloorPlan: Codable, Hashable, Sendable {
     public struct Point: Codable, Hashable, Sendable {
         public var x, z: Double
         public init(x: Double, z: Double) { self.x = x; self.z = z }
-        func distance(to p: Point) -> Double { hypot(x - p.x, z - p.z) }
+        public func distance(to p: Point) -> Double { hypot(x - p.x, z - p.z) }
     }
 
     public struct Room: Codable, Hashable, Sendable, Identifiable {
@@ -23,12 +23,28 @@ public struct FloorPlan: Codable, Hashable, Sendable {
         public let sill: Double
     }
 
+    /// 家具。朝向为 0 时正面朝 +z、背面贴 -z 一侧的墙；旋转从上往下看顺时针为正，单位为度。
     public struct Furniture: Codable, Hashable, Sendable {
         public let type: String
+        public let name: String
+        /// 所在房间。
+        public let roomId: String?
         public let center: Point
-        /// 绕竖直轴的角度；从上往下看顺时针为正。
         public let rotation: Double
         public let scaleX, scaleZ: Double
+    }
+
+    /// 摆放在户型中的米家设备。
+    public struct PlacedDevice: Codable, Hashable, Sendable {
+        public let did: String
+        /// 户型中的设备种类，如 curtain、air-conditioner，与设备的能力描述类别不完全相同。
+        public let type: String
+        /// 同一种类下的样式，例如窗帘 3 为布帘、5 为纱帘。
+        public let variant: Int
+        public let center: Point
+        /// 离地高度。
+        public let elevation: Double
+        public let rotation: Double
     }
 
     public struct Floor: Codable, Hashable, Sendable, Identifiable {
@@ -37,6 +53,7 @@ public struct FloorPlan: Codable, Hashable, Sendable {
         public let rooms: [Room]
         public let openings: [Opening]
         public let furniture: [Furniture]
+        public let devices: [PlacedDevice]
     }
 
     public let floors: [Floor]
@@ -65,12 +82,19 @@ public struct FloorPlan: Codable, Hashable, Sendable {
             }
             let furniture: [Furniture] = (f["Furniture"]?.arrayValue ?? []).compactMap { i in
                 guard let type = i["type"]?.stringValue, let center = point(i["position"]) else { return nil }
-                return Furniture(type: type, center: center, rotation: i["rotation"]?["y"]?.doubleValue ?? 0,
+                return Furniture(type: type, name: i["name"]?.stringValue ?? "", roomId: i["hostId"]?.stringValue, center: center,
+                                 rotation: i["rotation"]?["y"]?.doubleValue ?? 0,
                                  scaleX: positive(i["scale"]?["x"]) ?? 1, scaleZ: positive(i["scale"]?["z"]) ?? 1)
             }
+            let devices: [PlacedDevice] = (f["Devices"]?.arrayValue ?? []).compactMap { i in
+                guard let did = i["did"]?.stringValue, let type = i["type"]?.stringValue, let center = point(i["position"]) else { return nil }
+                return PlacedDevice(did: did, type: type, variant: Int(i["curType"]?.intValue ?? 0), center: center,
+                                    elevation: max(0, i["position"]?["y"]?.doubleValue ?? 0), rotation: i["rotation"]?["y"]?.doubleValue ?? 0)
+            }
+            let id = f["id"]?.stringValue ?? String(index)
             let name = f["floorName"]?.stringValue ?? ""
-            return Floor(id: f["id"]?.stringValue ?? String(index), name: name.isEmpty ? "\(index + 1) 层" : name,
-                         rooms: rooms, openings: openings, furniture: furniture)
+            return Floor(id: id, name: name.isEmpty ? "\(index + 1) 层" : name,
+                         rooms: rooms, openings: openings, furniture: furniture, devices: devices)
         }
         guard !floors.isEmpty else { return nil }
         wallHeight = positive(json["settings"]?["wallsHeight"]) ?? 2
@@ -86,6 +110,14 @@ public struct FloorPlan: Codable, Hashable, Sendable {
     }
 }
 
+extension FloorPlan {
+    /// 把物体自身坐标（x 向右、z 向正面）换算到户型坐标。rotation 为度，从上往下看顺时针为正。
+    public static func place(_ local: Point, at center: Point, rotation: Double) -> Point {
+        let a = rotation * .pi / 180
+        return Point(x: center.x + local.x * cos(a) + local.z * sin(a), z: center.z - local.x * sin(a) + local.z * cos(a))
+    }
+}
+
 extension FloorPlan.Room {
     public func contains(_ p: FloorPlan.Point) -> Bool {
         var inside = false
@@ -97,23 +129,11 @@ extension FloorPlan.Room {
         return inside
     }
 
-    /// 离各面墙最远的室内位置，用来放名称；凹形房间的几何中心可能落在室外。
-    public var labelPoint: FloorPlan.Point {
-        let xs = outline.map(\.x), zs = outline.map(\.z)
-        let x0 = xs.min()!, x1 = xs.max()!, z0 = zs.min()!, z1 = zs.max()!
-        var best = outline[0], distance = -1.0
-        for i in 1..<32 {
-            for j in 1..<32 {
-                let p = FloorPlan.Point(x: x0 + (x1 - x0) * Double(i) / 32, z: z0 + (z1 - z0) * Double(j) / 32)
-                guard contains(p) else { continue }
-                var d = Double.infinity, b = outline[outline.count - 1]
-                for a in outline { d = min(d, segmentDistance(p, a, b)); b = a }
-                // 同样远时取靠近外框中心的，避免长条房间的名称偏向一端。
-                d -= 0.01 * hypot(p.x - (x0 + x1) / 2, p.z - (z0 + z1) / 2)
-                if d > distance { distance = d; best = p }
-            }
-        }
-        return best
+    /// 到最近一面墙的距离。
+    public func distanceToWall(from p: FloorPlan.Point) -> Double {
+        var d = Double.infinity, b = outline[outline.count - 1]
+        for a in outline { d = min(d, segmentDistance(p, a, b)); b = a }
+        return d
     }
 }
 
@@ -159,6 +179,21 @@ extension FloorPlan.Floor {
             }
         }
         return out
+    }
+
+    /// 经过某点的墙段，例如门窗所在的墙。
+    public func wallSegment(at p: FloorPlan.Point) -> (from: FloorPlan.Point, to: FloorPlan.Point)? {
+        wallSegments.first { a, b in
+            let l = a.distance(to: b), dx = p.x - a.x, dz = p.z - a.z
+            let along = (dx * (b.x - a.x) + dz * (b.z - a.z)) / l
+            return abs(dx * (b.z - a.z) - dz * (b.x - a.x)) / l < 0.1 && along >= -0.01 && along <= l + 0.01
+        }
+    }
+
+    /// 某个房间四周的墙面，门窗处同样留出开口。
+    public func wallPanels(of room: FloorPlan.Room, height: Double) -> [WallPanel] {
+        FloorPlan.Floor(id: id, name: name, rooms: [room], openings: openings, furniture: [], devices: [])
+            .wallPanels(height: height)
     }
 
     /// 在门窗处留出开口的墙面；窗口处另有玻璃。

@@ -339,7 +339,9 @@ private let planJSON = #"""
  "Opening":[
   {"type":"Door","width":0.8,"height":1.4,"ypos":0.01,"worldPositions":[{"x":4,"y":0,"z":1}]},
   {"type":"Window","width":1,"height":1,"ypos":0.5,"worldPositions":[{"x":0,"y":0,"z":2}]}],
- "Furniture":[{"type":"three-seat-sofa","position":{"x":1,"y":0,"z":1},"rotation":{"y":90},"scale":{"x":1,"z":1}}]}],
+ "Furniture":[{"type":"three-seat-sofa","hostId":"100","position":{"x":1,"y":0,"z":1},"rotation":{"y":90},"scale":{"x":1,"z":1}}],
+ "Devices":[{"did":"55","type":"air-conditioner","curType":2,"position":{"x":2,"y":1.5,"z":0.2},"rotation":{"y":0}},
+  {"type":"curtain","position":{"x":0,"z":0}}]}],
  "settings":{"wallsHeight":2}}
 """#
 
@@ -351,6 +353,8 @@ private func samplePlan() throws -> FloorPlan {
     let plan = try samplePlan(), floor = plan.floors[0]
     #expect(floor.rooms.map(\.id) == ["100", "uuid"] && floor.name == "1 层" && plan.wallHeight == 2)
     #expect(floor.openings.map(\.isDoor) == [true, false] && floor.furniture.first?.rotation == 90)
+    #expect(floor.devices.map(\.did) == ["55"] && floor.devices[0].elevation == 1.5 && floor.devices[0].variant == 2)
+    #expect(floor.furniture[0].roomId == "100")
     #expect(try JSONDecoder().decode(FloorPlan.self, from: JSONEncoder().encode(plan)) == plan)
     #expect(FloorPlan(.null) == nil && FloorPlan(["floors": []]) == nil)
 }
@@ -363,14 +367,18 @@ private func samplePlan() throws -> FloorPlan {
     let panels = floor.wallPanels(height: 2)
     let area = panels.filter { $0.kind == .wall }.reduce(0) { $0 + length($1.from, $1.to) * ($1.top - $1.bottom) }
     #expect(abs(area - (44 - 0.8 * 1.41 - 1)) < 0.001)
+    // 右边的小房间：周长 8，其中共用墙上有一扇门。
+    let small = floor.wallPanels(of: floor.rooms[1], height: 2).filter { $0.kind == .wall }
+    #expect(abs(small.reduce(0) { $0 + length($1.from, $1.to) * ($1.top - $1.bottom) } - (16 - 0.8 * 1.41)) < 0.001)
     let glass = panels.filter { $0.kind == .glass }
     #expect(glass.count == 1 && glass[0].bottom == 0.5 && glass[0].top == 1.5)
 }
 
-@Test func floorPlanLabelStaysInsideConcaveRoom() {
+@Test func floorPlanRoomContainsAndMeasuresConcaveShape() {
     func p(_ x: Double, _ z: Double) -> FloorPlan.Point { .init(x: x, z: z) }
     let room = FloorPlan.Room(id: "1", name: "", outline: [p(0, 0), p(10, 0), p(10, 1), p(1, 1), p(1, 10), p(0, 10)])
-    #expect(room.contains(room.labelPoint) && !room.contains(p(5, 5)))
+    #expect(room.contains(p(0.5, 5)) && !room.contains(p(5, 5)))
+    #expect(abs(room.distanceToWall(from: p(0.5, 5)) - 0.5) < 1e-9)
 }
 
 @Test func floorPlanLinksRooms() throws {
@@ -392,4 +400,14 @@ private func samplePlan() throws -> FloorPlan {
     let json = planJSON
     let some = try await cloud.client { _, _ in (200, #"{"code":0,"result":\#(json)}"#) }.floorPlan(of: home)
     #expect(some?.floors.count == 1)
+}
+
+/// 实测：贴着 +x 墙摆放的柜子朝向为 270，贴 -z 墙的为 0，即背面在自身 -z 一侧。
+@Test func floorPlanItemsFaceAwayFromTheirBack() {
+    func back(_ rotation: Double) -> FloorPlan.Point {
+        let p = FloorPlan.place(.init(x: 0, z: -1), at: .init(x: 0, z: 0), rotation: rotation)
+        return .init(x: p.x.rounded(), z: p.z.rounded())
+    }
+    #expect(back(0) == .init(x: 0, z: -1) && back(270) == .init(x: 1, z: 0))
+    #expect(back(90) == .init(x: -1, z: 0) && back(180) == .init(x: 0, z: 1))
 }

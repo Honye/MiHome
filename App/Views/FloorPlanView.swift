@@ -1,7 +1,7 @@
 import MiHomeKit
 import SwiftUI
 
-/// 概览页的 3D 户型：有灯亮着的房间会亮起，点按房间可查看并控制其中的设备。
+/// 概览页的 3D 户型：有灯亮着的房间会亮起，摆放的设备显示当前状态；点按房间或设备可查看并控制。
 struct FloorPlanSection: View {
     @Environment(HomeStore.self) private var store
     let home: Home
@@ -15,6 +15,7 @@ struct FloorPlanSection: View {
         let floor = plan.floors.first { $0.id == floorId } ?? plan.floors[0]
         let rooms = Dictionary(floor.rooms.map { ($0.id, store.room(for: $0, in: home)) }) { a, _ in a }
         let lit = Set(floor.rooms.filter { r in rooms[r.id]?.map { isLit($0) } ?? false }.map(\.id))
+        let placed = floor.devices.compactMap { p in store.snapshot.devices.first { $0.id == p.did }.map { (p, $0) } }
         let unlinked = floor.rooms.count { rooms[$0.id]?.map { _ in false } ?? true }
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
@@ -31,13 +32,37 @@ struct FloorPlanSection: View {
                     .labelsHidden().fixedSize()
                 }
             }
-            FloorPlanCanvas(floor: floor, height: plan.wallHeight, lit: lit, names: rooms.compactMapValues { $0?.name },
-                            selected: $roomId, camera: $camera)
-                .frame(height: 360)
-                .background(.quinary, in: .rect(cornerRadius: 12))
-                .clipShape(.rect(cornerRadius: 12))
+            // 和米家一样按时间切换白天、夜晚两种配色，每分钟检查一次。
+            TimelineView(.everyMinute) { context in
+                let isDay = FloorPlanPalette.isDay(context.date)
+                FloorPlanCanvas(floor: floor, height: plan.wallHeight, names: rooms.compactMapValues { $0?.name },
+                                look: look(lit: lit, placed: placed), placed: placed, isDay: isDay,
+                                selected: $roomId, selectedDevice: $selected, camera: $camera)
+                    .background((isDay ? FloorPlanPalette.day : .night).background)
+            }
+            // 随窗口变高，占可见区域的大部分，下方内容滚动可见。
+            .containerRelativeFrame(.vertical) { height, _ in max(460, height * 0.72) }
+            .clipShape(.rect(cornerRadius: 12))
+            // 画布背景始终偏深，叠加的图标用深色外观。
+            .environment(\.colorScheme, .dark)
             if let room = floor.rooms.first(where: { $0.id == roomId }) { details(room, rooms[room.id] ?? nil) }
         }
+    }
+
+    private func look(lit: Set<String>, placed: [(FloorPlan.PlacedDevice, Device)]) -> FloorPlanLook {
+        var look = FloorPlanLook(lit: lit, selectedRoom: roomId)
+        for (_, d) in placed {
+            var state = FloorPlanLook.Device(isOn: store.isActive(d))
+            if store.profile(d)?.category == "curtain" {
+                // 位置 100 为完全打开。
+                let readings = store.profile(d)?.controls ?? []
+                let c = readings.first { $0.key.hasSuffix(".current-position") } ?? readings.first { $0.key.hasSuffix(".target-position") }
+                state.openness = c.flatMap { store.values[$0.id]?.doubleValue }.map { min(1, max(0, $0 / 100)) }
+                state.isOn = false
+            }
+            look.devices[d.id] = state
+        }
+        return look
     }
 
     private func isLit(_ room: Room) -> Bool { store.lights(in: store.devices(in: room)).contains { store.isOn($0) == true } }
@@ -69,13 +94,17 @@ struct FloorPlanSection: View {
     }
 }
 
-/// 3D 画面与叠加的房间名称。拖动旋转，双指开合缩放。
+/// 3D 画面与叠加的设备图标；点按地面选择房间。拖动旋转，双指开合缩放。
 private struct FloorPlanCanvas: View {
+    @Environment(HomeStore.self) private var store
     let floor: FloorPlan.Floor
     let height: Double
-    let lit: Set<String>
     let names: [String: String]
+    let look: FloorPlanLook
+    let placed: [(FloorPlan.PlacedDevice, Device)]
+    let isDay: Bool
     @Binding var selected: String?
+    @Binding var selectedDevice: String?
     @Binding var camera: FloorPlanCamera
     @State private var dragStart: FloorPlanCamera?
     @State private var zoomStart: Double?
@@ -85,44 +114,56 @@ private struct FloorPlanCanvas: View {
         GeometryReader { geometry in
             let size = geometry.size
             ZStack {
-                FloorPlanSceneView(floor: floor, height: height, camera: camera, bounds: bounds, size: size, lit: lit, selected: selected)
+                FloorPlanSceneView(floor: floor, height: height, camera: camera, bounds: bounds, size: size, look: look, isDay: isDay)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 Color.clear.contentShape(.rect)
                     .onTapGesture { location in
                         let p = camera.ground(at: location, bounds, size)
-                        toggle(floor.rooms.first { $0.contains(p) }?.id)
+                        toggle(p.flatMap { p in floor.rooms.first { $0.contains(p) }?.id })
                     }
                     .gesture(drag)
                     .simultaneousGesture(magnify)
                     .accessibilityHidden(true)
-                ForEach(floor.rooms) { room in
-                    label(room).position(camera.project(room.labelPoint, bounds, size))
+                // 同一位置可能有多台设备（如布帘和纱帘），依次错开。
+                ForEach(Array(placed.enumerated()), id: \.offset) { i, item in
+                    let (p, d) = item
+                    let overlap = placed[..<i].count { $0.0.center.distance(to: p.center) < 0.3 }
+                    badge(d).position(camera.project(p.center, y: FloorPlanScene.badgeHeight(p, wallHeight: height), bounds, size))
+                        .offset(x: CGFloat(overlap) * 26)
                 }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("3D 户型")
+        // 画面上不显示房间名称，旁白仍可逐个选择房间。
+        .accessibilityChildren { ForEach(floor.rooms) { label($0) } }
     }
 
     private func toggle(_ id: String?) { selected = selected == id ? nil : id }
 
     private func label(_ room: FloorPlan.Room) -> some View {
-        let name = names[room.id], isLit = lit.contains(room.id), isSelected = selected == room.id
-        return Button { toggle(room.id) } label: {
-            Group {
-                if let name { Text(name).lineLimit(1) } else { Image(systemName: "link.badge.plus") }
-            }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(isSelected ? Color.white : name == nil ? .secondary : .primary)
-            .padding(.horizontal, 7).padding(.vertical, 3)
-            .background(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.regularMaterial), in: .capsule)
-            .fixedSize()
+        let name = names[room.id], isLit = look.lit.contains(room.id)
+        return Button(name ?? "未关联的房间") { toggle(room.id) }
+            .accessibilityValue(name == nil ? "" : isLit ? "有灯亮着" : "没有灯亮着")
+            .accessibilityAddTraits(selected == room.id ? .isSelected : [])
+    }
+
+    private func badge(_ d: Device) -> some View {
+        let isOn = look.devices[d.id]?.isOn == true, isSelected = selectedDevice == d.id
+        return Button { selectedDevice = isSelected ? nil : d.id } label: {
+            Image(systemName: symbolName(category: store.profile(d)?.category ?? "", isOn: isOn))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isOn ? Color.white : .primary)
+                .frame(width: 22, height: 22)
+                .background(isOn ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.regularMaterial), in: .circle)
+                .overlay { Circle().strokeBorder(isSelected ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: isSelected ? 2 : 0.5) }
+                .opacity(d.isOnline ? 1 : 0.5)
         }
         .buttonStyle(.plain)
-        .help(name ?? "关联米家房间")
-        .accessibilityLabel(name ?? "未关联的房间")
-        .accessibilityValue(name == nil ? "" : isLit ? "有灯亮着" : "没有灯亮着")
+        .help("\(d.name)：\(store.statusText(d))")
+        .accessibilityLabel(d.name)
+        .accessibilityValue(store.statusText(d))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
