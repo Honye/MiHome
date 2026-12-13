@@ -399,6 +399,22 @@ final class FloorPlanScene {
         return node
     }
 
+    /// 俯视为圆角矩形的板，用于桌面、凳面。
+    private func slab(_ parent: SCNNode, x: Double = 0, z: Double = 0, width: Double, depth: Double, y: Double, height: Double,
+                      corner: Double, _ material: SCNMaterial) {
+        let path = NSBezierPath(roundedRect: NSRect(x: -width / 2, y: -depth / 2, width: width, height: depth), xRadius: corner, yRadius: corner)
+        path.flatness = 0.002
+        let shape = SCNShape(path: path, extrusionDepth: height)
+        shape.chamferRadius = min(0.01, height / 3)
+        shape.chamferMode = .front
+        shape.firstMaterial = material
+        let node = SCNNode(geometry: shape)
+        node.eulerAngles.x = -.pi / 2
+        node.position = SCNVector3(x, y + height / 2, -z)
+        node.renderingOrder = 5
+        parent.addChildNode(node)
+    }
+
     /// 四条腿，x、z 为腿到中心的距离。
     private func legs(_ n: SCNNode, x: Double, z: Double, oz: Double = 0, height: Double, _ m: SCNMaterial, t: Double = 0.035) {
         for sx in [-1.0, 1.0] { for sz in [-1.0, 1.0] { box(n, x: sx * x, z: oz + sz * z, width: t, depth: t, height: height, m, round: 0) } }
@@ -446,14 +462,19 @@ final class FloorPlanScene {
             }
         case let t where t.contains("dinner"):
             footprint = (1.3, 1.7)
-            box(n, width: 1.2, depth: 0.8, y: 0.71, height: 0.04, body, round: 0.01)
-            legs(n, x: 0.54, z: 0.34, height: 0.71, body)
-            for x in [-0.3, 0.3] { for side in [-1.0, 1.0] {
-                let z = side * 0.62
+            // 圆角桌面，一侧两把四条腿的椅子，另一侧一条长板凳。
+            slab(n, width: 1.2, depth: 0.8, y: 0.71, height: 0.04, corner: 0.12, body)
+            legs(n, x: 0.5, z: 0.3, height: 0.71, body)
+            for x in [-0.3, 0.3] {
+                let z = 0.62
                 box(n, x: x, z: z, width: 0.42, depth: 0.42, y: 0.43, height: 0.04, soft, round: 0.01)
-                legs(n, x: 0.18, z: 0.18, oz: z, height: 0.43, body, t: 0.03)
-                box(n, x: x, z: z + side * 0.19, width: 0.42, depth: 0.04, y: 0.47, height: 0.42, body, round: 0.01)
-            } }
+                for lx in [-0.18, 0.18] { for lz in [-0.18, 0.18] {
+                    box(n, x: x + lx, z: z + lz, width: 0.03, depth: 0.03, height: 0.43, body, round: 0)
+                } }
+                box(n, x: x, z: z + 0.19, width: 0.42, depth: 0.04, y: 0.47, height: 0.42, body, round: 0.01)
+            }
+            slab(n, z: -0.56, width: 1.1, depth: 0.3, y: 0.41, height: 0.05, corner: 0.04, soft)
+            legs(n, x: 0.47, z: 0.1, oz: -0.56, height: 0.41, body, t: 0.035)
         case "TV-cabinet":
             footprint = (1.8, 0.42)
             box(n, width: 1.8, depth: 0.4, y: 0.08, height: 0.36, body)
@@ -481,7 +502,17 @@ final class FloorPlanScene {
             if f.type == "sink" || f.type == "cupboard-universal" {
                 box(n, z: 0.02, width: w + 0.02, depth: d + 0.02, y: h, height: 0.03, soft, round: 0.005)
             }
-            if f.type == "sink" { box(n, z: 0.03, width: 0.5, depth: 0.36, y: h + 0.025, height: 0.01, screen, round: 0.02) }
+            if f.type == "sink" {
+                // 深色圆角水盆，后面一个亮色的弯管水龙头，便于辨认。
+                let top = h + 0.03, basin = 0.04
+                slab(n, z: basin, width: 0.52, depth: 0.36, y: top, height: 0.004, corner: 0.06, screen)
+                let tap = shaded(palette.device), back = basin - 0.18 - 0.06
+                box(n, z: back, width: 0.06, depth: 0.06, y: top, height: 0.02, tap, round: 0.01)
+                box(n, z: back, width: 0.025, depth: 0.025, y: top, height: 0.3, tap, round: 0.01)
+                box(n, z: back + 0.08, width: 0.025, depth: 0.18, y: top + 0.28, height: 0.025, tap, round: 0.01)
+                box(n, z: back + 0.16, width: 0.025, depth: 0.025, y: top + 0.21, height: 0.08, tap, round: 0.01)
+                box(n, x: 0.04, z: back, width: 0.06, depth: 0.015, y: top + 0.12, height: 0.015, tap, round: 0)
+            }
         case "toilet":
             footprint = (0.42, 0.7)
             box(n, z: -0.27, width: 0.4, depth: 0.17, height: 0.78, soft, round: 0.04)

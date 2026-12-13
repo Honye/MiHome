@@ -15,13 +15,41 @@ struct PowerToggle: View {
             } set: { on in
                 if on && p.isHighRisk { confirming = true } else { store.set(power, to: .bool(on), on: device) }
             })
-            .labelsHidden().toggleStyle(.switch)
+            .labelsHidden().toggleStyle(.power)
             .disabled(!device.isOnline || store.values[power] == nil)
             .confirmationDialog("确定打开“\(device.name)”？", isPresented: $confirming) {
                 Button("打开") { store.set(power, to: true, on: device) }
             } message: { Text("请确认设备周围安全，且有人在家。") }
         }
     }
+}
+
+/// 圆形电源键样式的开关：打开时填充强调色，关闭时为浅灰底。
+struct PowerToggleStyle: ToggleStyle {
+    @Environment(\.controlSize) private var controlSize
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let size: CGFloat = switch controlSize { case .mini: 20; case .small: 26; default: 30 }
+        Button { configuration.isOn.toggle() } label: {
+            Image(systemName: "power")
+                .font(.system(size: size * 0.46, weight: .semibold))
+                .foregroundStyle(configuration.isOn ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+                .frame(width: size, height: size)
+                .background(configuration.isOn ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary), in: .circle)
+                .opacity(isEnabled ? 1 : 0.5)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .animation(.easeOut(duration: 0.15), value: configuration.isOn)
+        // 读屏仍按开关朗读名称和状态。
+        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
+        .help(configuration.isOn ? "关闭" : "打开")
+    }
+}
+
+extension ToggleStyle where Self == PowerToggleStyle {
+    static var power: PowerToggleStyle { .init() }
 }
 
 struct DeviceCard: View {
