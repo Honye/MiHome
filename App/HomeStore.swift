@@ -131,6 +131,7 @@ final class HomeStore {
         try? FileManager.default.removeItem(at: Shared.snapshotURL)
         try? FileManager.default.removeItem(at: Shared.presetsURL)
         try? FileManager.default.removeItem(at: Shared.floorPlansURL)
+        try? FileManager.default.removeItem(at: Self.backupDirectory)
         floorPlans = [:]; floorPlanFetchedAt = [:]
         presets = []
         snapshot = HomeSnapshot(); values = [:]; valuesUpdatedAt = nil; errors = [:]; unreadable = []
@@ -295,6 +296,12 @@ final class HomeStore {
         } catch { floorPlanFetchedAt[home.id] = nil }
     }
 
+    /// 立即重新读取户型，不受每小时一次的限制。
+    func reloadFloorPlan(of home: Home) async {
+        floorPlanFetchedAt[home.id] = nil
+        await loadFloorPlan(of: home)
+    }
+
     func room(for planRoom: FloorPlan.Room, in home: Home) -> Room? {
         let id = FloorPlan.linkedRoomId(for: planRoom, in: home, chosen: roomLinks["\(home.id)/\(planRoom.id)"])
         return home.rooms.first { $0.id == id }
@@ -302,6 +309,62 @@ final class HomeStore {
     /// 传入 nil 表示不关联。
     func link(_ planRoom: FloorPlan.Room, to room: Room?, in home: Home) {
         roomLinks["\(home.id)/\(planRoom.id)"] = room?.id ?? ""
+    }
+
+    enum FloorPlanSaveError: LocalizedError {
+        case changedElsewhere, notSaved
+        var errorDescription: String? {
+            switch self {
+            case .changedElsewhere: "户型在你编辑期间被其他人改动过。"
+            case .notSaved: "保存后读回的户型与提交的不一致，请检查米家 App 中的户型，必要时恢复备份。"
+            }
+        }
+    }
+
+    /// 把编辑后的户型写回米家云。base 是开始编辑时的户型：云端已被他人改动且不覆盖时抛出 changedElsewhere。
+    /// 写入前把云端当前的户型备份到本机，写入后读回核对。
+    func saveFloorPlan(_ raw: JSONValue, base: FloorPlan, of home: Home, overwrite: Bool = false) async throws {
+        let current = try await Shared.client.floorPlan(of: home)
+        if !overwrite, !(current?.raw.isEquivalent(to: base.raw) ?? false) { throw FloorPlanSaveError.changedElsewhere }
+        if let current { try backUp(current, of: home) }
+        try await Shared.client.saveFloorPlan(raw, of: home)
+        let saved = try await Shared.client.floorPlan(of: home)
+        if let saved { store(saved, of: home) }
+        guard saved?.raw.isEquivalent(to: raw) == true else { throw FloorPlanSaveError.notSaved }
+    }
+
+    /// 本机保存的户型备份，新的在前。
+    func floorPlanBackups(of home: Home) -> [(date: Date, url: URL)] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: Self.backupDirectory, includingPropertiesForKeys: nil)) ?? []
+        return files.compactMap { url -> (Date, URL)? in
+            let name = url.deletingPathExtension().lastPathComponent
+            guard name.hasPrefix(home.id + "-"), let t = Double(name.dropFirst(home.id.count + 1)) else { return nil }
+            return (Date(timeIntervalSince1970: t), url)
+        }
+        .sorted { $0.0 > $1.0 }
+    }
+
+    /// 用备份覆盖云端户型。恢复前同样先备份当前户型，恢复本身也可以撤回。
+    func restoreFloorPlan(from url: URL, of home: Home) async throws {
+        let raw = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: url))
+        guard let plan = FloorPlan(raw) else { throw MiHomeError.invalidResponse("备份文件无法识别") }
+        try await saveFloorPlan(plan.raw, base: plan, of: home, overwrite: true)
+    }
+
+    private static let backupDirectory = Shared.container.appending(path: "floorplan-backups")
+
+    /// 每个家庭保留最近 10 份。
+    private func backUp(_ plan: FloorPlan, of home: Home) throws {
+        try FileManager.default.createDirectory(at: Self.backupDirectory, withIntermediateDirectories: true)
+        let name = "\(home.id)-\(Int(Date.now.timeIntervalSince1970)).json"
+        try JSONEncoder().encode(plan.raw).write(to: Self.backupDirectory.appending(path: name), options: .atomic)
+        for old in floorPlanBackups(of: home).dropFirst(10) { try? FileManager.default.removeItem(at: old.url) }
+    }
+
+    private func store(_ plan: FloorPlan, of home: Home) {
+        floorPlans[home.id] = plan
+        floorPlanFetchedAt[home.id] = .now
+        try? JSONEncoder().encode(floorPlans).write(to: Shared.floorPlansURL, options: .atomic)
     }
 
     /// 读取期间被用户改动过的属性不覆盖。

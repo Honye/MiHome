@@ -337,11 +337,13 @@ private let planJSON = #"""
   {"id":"uuid","name":"","worldPositions":[[{"x":4,"z":0},{"x":6,"z":0},{"x":6,"z":2.0},{"x":4,"z":2}]]},
   {"id":"broken","name":"","worldPositions":[]}],
  "Opening":[
-  {"type":"Door","width":0.8,"height":1.4,"ypos":0.01,"worldPositions":[{"x":4,"y":0,"z":1}]},
-  {"type":"Window","width":1,"height":1,"ypos":0.5,"worldPositions":[{"x":0,"y":0,"z":2}]}],
- "Furniture":[{"type":"three-seat-sofa","hostId":"100","position":{"x":1,"y":0,"z":1},"rotation":{"y":90},"scale":{"x":1,"z":1}}],
+  {"id":"1","type":"Door","width":0.8,"height":1.4,"ypos":0.01,"hosts":["100","uuid"],"worldPositions":[{"x":4,"y":0,"z":1}]},
+  {"id":"2","type":"Window","width":1,"height":1,"ypos":0.5,"hosts":["100"],"worldPositions":[{"x":0,"y":0,"z":2}]}],
+ "Furniture":[{"id":"sofa","type":"three-seat-sofa","hostId":"100","position":{"x":1,"y":0,"z":1},"rotation":{"y":90},"scale":{"x":1,"z":1},"extra":"keep"}],
  "Devices":[{"did":"55","type":"air-conditioner","curType":2,"position":{"x":2,"y":1.5,"z":0.2},"rotation":{"y":0}},
-  {"type":"curtain","position":{"x":0,"z":0}}]}],
+  {"type":"curtain","position":{"x":0,"z":0}},
+  {"did":"c1","type":"curtain","curType":3,"position":{"x":0,"y":0,"z":2},"rotation":{"y":90}}]}],
+ "lights":[{"floorId":"f","roomLights":[{"id":"100","lights":[{"x":2,"y":0,"z":2,"size":2}]}]}],
  "settings":{"wallsHeight":2}}
 """#
 
@@ -353,7 +355,7 @@ private func samplePlan() throws -> FloorPlan {
     let plan = try samplePlan(), floor = plan.floors[0]
     #expect(floor.rooms.map(\.id) == ["100", "uuid"] && floor.name == "1 层" && plan.wallHeight == 2)
     #expect(floor.openings.map(\.isDoor) == [true, false] && floor.furniture.first?.rotation == 90)
-    #expect(floor.devices.map(\.did) == ["55"] && floor.devices[0].elevation == 1.5 && floor.devices[0].variant == 2)
+    #expect(floor.devices.map(\.did) == ["55", "c1"] && floor.devices[0].elevation == 1.5 && floor.devices[0].variant == 2)
     #expect(floor.furniture[0].roomId == "100")
     #expect(try JSONDecoder().decode(FloorPlan.self, from: JSONEncoder().encode(plan)) == plan)
     #expect(FloorPlan(.null) == nil && FloorPlan(["floors": []]) == nil)
@@ -410,4 +412,197 @@ private func samplePlan() throws -> FloorPlan {
     }
     #expect(back(0) == .init(x: 0, z: -1) && back(270) == .init(x: 1, z: 0))
     #expect(back(90) == .init(x: -1, z: 0) && back(180) == .init(x: 0, z: 1))
+}
+
+// MARK: 户型编辑
+
+@Test func floorPlanDraftKeepsUntouchedData() throws {
+    let plan = try samplePlan()
+    let draft = FloorPlanDraft(plan)
+    #expect(draft.raw == plan.raw && draft.plan == plan)
+}
+
+@Test func floorPlanDraftEditsFurniture() throws {
+    var draft = FloorPlanDraft(try samplePlan())
+    draft.moveFurniture("sofa", to: .init(x: 5, z: 1))
+    draft.rotateFurniture("sofa", to: -90)
+    var sofa = try #require(draft.plan?.floors[0].furniture.first)
+    #expect(sofa.center == .init(x: 5, z: 1) && sofa.rotation == 270 && sofa.roomId == "uuid")
+    // 未修改的字段原样保留。
+    let raw = try #require(draft.raw["floors"]?.arrayValue?[0]["Furniture"]?.arrayValue?[0])
+    #expect(raw["extra"] == "keep" && raw["scale"] == ["x": 1, "z": 1])
+
+    let id = draft.addFurniture(type: "toilet", name: "马桶", at: .init(x: 2, z: 3), rotation: 180, floor: "f")
+    sofa = try #require(draft.plan?.floors[0].furniture.first { $0.id == id })
+    #expect(sofa.type == "toilet" && sofa.roomId == "100" && sofa.rotation == 180)
+    draft.deleteFurniture("sofa")
+    #expect(draft.plan?.floors[0].furniture.map(\.id) == [id])
+}
+
+@Test func floorPlanDraftMovesDevicesAndOpenings() throws {
+    var draft = FloorPlanDraft(try samplePlan())
+    draft.moveDevice("55", to: .init(x: 5, z: 1.5))
+    let ac = try #require(draft.plan?.floors[0].devices.first)
+    #expect(ac.center == .init(x: 5, z: 1.5) && ac.elevation == 1.5)
+    #expect(draft.raw["floors"]?.arrayValue?[0]["Devices"]?.arrayValue?[0]["hostId"] == "uuid")
+
+    // 窗户贴到最近的墙上，只属于客厅；门在两间之间的墙上，属于两侧。
+    draft.moveOpening("2", to: .init(x: 2, z: -0.3))
+    draft.setOpeningWidth("2", 1.5)
+    var window = try #require(draft.plan?.floors[0].openings.first { $0.id == "2" })
+    #expect(window.center == .init(x: 2, z: 0) && window.hosts == ["100"] && window.width == 1.5)
+    // 窗帘跟着窗户移动。
+    #expect(draft.plan?.floors[0].devices.first { $0.did == "c1" }?.center == .init(x: 2, z: 0))
+    draft.moveOpening("2", to: .init(x: 4.1, z: 1.5))
+    window = try #require(draft.plan?.floors[0].openings.first { $0.id == "2" })
+    // 这段墙长 2，宽 1.5 的窗两端各留 10 厘米，中心最多到 z = 1.15。
+    #expect(window.center.x == 4 && abs(window.center.z - 1.15) < 1e-9 && Set(window.hosts) == ["100", "uuid"])
+
+    let added = draft.addOpening(isDoor: true, at: .init(x: 5, z: 2.2), floor: "f")
+    let id = try #require(added)
+    let door = try #require(draft.plan?.floors[0].openings.first { $0.id == id })
+    #expect(id == "3" && door.isDoor && door.center == .init(x: 5, z: 2) && door.hosts == ["uuid"])
+    // 门窗高度与米家 App 新建的一致。
+    #expect(door.height == 1.4 && door.sill == 0.01 && door.width == 0.8)
+    let addedWindow = draft.addOpening(isDoor: false, at: .init(x: 2, z: 4.2), floor: "f")
+    let windowId = try #require(addedWindow)
+    let newWindow = try #require(draft.plan?.floors[0].openings.first { $0.id == windowId })
+    #expect(newWindow.height == 1.35 && newWindow.sill == 0.35 && newWindow.width == 1.2)
+    draft.deleteOpening(windowId)
+    draft.deleteOpening("1")
+    #expect(draft.plan?.floors[0].openings.map(\.id) == ["2", "3"])
+}
+
+@Test func floorPlanDraftMovesSharedCorners() throws {
+    var draft = FloorPlanDraft(try samplePlan())
+    draft.moveCorner(at: .init(x: 4, z: 4), to: .init(x: 5, z: 4), floor: "f")
+    let floor = try #require(draft.plan?.floors[0])
+    #expect(floor.rooms[0].outline.contains(.init(x: 5, z: 4)) && !floor.rooms[0].outline.contains(.init(x: 4, z: 4)))
+    // 只移动这一处墙角，另一间房不受影响。
+    #expect(floor.rooms[1].outline == [.init(x: 4, z: 0), .init(x: 6, z: 0), .init(x: 6, z: 2), .init(x: 4, z: 2)])
+
+    // 两间房共用的墙角一起移动，门跟着墙移动后仍在墙上。
+    draft.moveCorner(at: .init(x: 4, z: 0), to: .init(x: 4, z: -1), floor: "f")
+    let moved = try #require(draft.plan?.floors[0])
+    #expect(moved.rooms.allSatisfy { $0.outline.contains(.init(x: 4, z: -1)) })
+    let door = try #require(moved.openings.first { $0.id == "1" })
+    #expect(try #require(moved.nearestWallPoint(to: door.center)).distance < 0.01)
+    // 吸顶灯随客厅范围缩放：x 方向 4 → 5，z 方向 4 → 5；大小按两次中较小的缩放，仍为 2。
+    let light = try #require(draft.raw["lights"]?.arrayValue?[0]["roomLights"]?.arrayValue?[0]["lights"]?.arrayValue?[0])
+    #expect(light["x"]?.doubleValue == 2.5 && light["z"]?.doubleValue == 1.5 && light["size"]?.doubleValue == 2)
+}
+
+@Test func floorPlanFurnitureCoversItsFootprint() throws {
+    let sofa = try #require(try samplePlan().floors[0].furniture.first)
+    // 三座沙发宽 2.16、深 0.9，转了 90°，长边沿 z。
+    #expect(sofa.covers(.init(x: 1, z: 2)) && !sofa.covers(.init(x: 2, z: 1)))
+}
+
+@Test func floorPlanSaveUsesSaveEndpoint() async throws {
+    let cloud = FakeCloud(token: "ok")
+    let home = try #require(Home(["id": 1, "uid": 2], isShared: true))
+    try await cloud.client { _, _ in (200, #"{"code":0,"result":{}}"#) }.saveFloorPlan(try samplePlan().raw, of: home)
+    #expect(cloud.requests == ["/app/3dhome/save_user_floorplan_data"])
+}
+
+@Test func jsonEquivalenceIgnoresNumberForm() {
+    #expect(JSONValue.object(["x": .int(-2), "a": [.double(1.5)]]).isEquivalent(to: ["x": .double(-2), "a": [.double(1.5)]]))
+    #expect(!JSONValue.object(["x": .int(-2)]).isEquivalent(to: ["x": .double(-1.999)]))
+    #expect(!JSONValue.object(["x": 1]).isEquivalent(to: ["x": 1, "y": 2]))
+}
+
+@Test func floorPlanDraftAddsLinksAndDeletesRooms() throws {
+    var draft = FloorPlanDraft(try samplePlan())
+    let id = draft.addRoom(at: .init(x: 7.5, z: 1), width: 3, depth: 2, floor: "f")
+    var floor = try #require(draft.plan?.floors[0])
+    let added = try #require(floor.rooms.first { $0.id == id })
+    #expect(added.name == "" && added.contains(.init(x: 7, z: 1)) && !added.contains(.init(x: 5, z: 1)))
+
+    // 对应到米家房间后，引用这间房的家具、门窗和灯位一起改。
+    draft.linkRoom("100", to: "200", name: "主卧")
+    floor = try #require(draft.plan?.floors[0])
+    #expect(floor.rooms.map(\.id).contains("200") && floor.rooms.first { $0.id == "200" }?.name == "主卧")
+    #expect(floor.furniture[0].roomId == "200" && Set(floor.openings.first { $0.id == "1" }!.hosts) == ["200", "uuid"])
+    #expect(draft.raw["lights"]?.arrayValue?[0]["roomLights"]?.arrayValue?[0]["id"] == "200")
+    // 已被占用的 ID 不能再用。
+    draft.linkRoom("uuid", to: "200", name: "x")
+    #expect(draft.plan?.floors[0].rooms.contains { $0.id == "uuid" } == true)
+
+    // 删除房间后，只属于它的窗户一并删除，两间共用墙上的门保留。
+    draft.deleteRoom("uuid")
+    floor = try #require(draft.plan?.floors[0])
+    #expect(!floor.rooms.contains { $0.id == "uuid" } && floor.openings.map(\.id) == ["1", "2"])
+}
+
+@Test func floorPlanDraftMovesWholeWalls() throws {
+    var draft = FloorPlanDraft(try samplePlan())
+    // 客厅的左墙向左移 1 米。
+    draft.moveWall(from: .init(x: 0, z: 0), to: .init(x: 0, z: 4), by: -1, 0, floor: "f")
+    let room = try #require(draft.plan?.floors[0].rooms.first { $0.id == "100" })
+    #expect(room.outline == [.init(x: -1, z: 0), .init(x: 4, z: 0), .init(x: 4, z: 4), .init(x: -1, z: 4)])
+    // 窗户在这面墙上，跟着移动；窗帘跟着窗户。
+    #expect(draft.plan?.floors[0].openings.first { $0.id == "2" }?.center == .init(x: -1, z: 2))
+    #expect(draft.plan?.floors[0].devices.first { $0.did == "c1" }?.center == .init(x: -1, z: 2))
+
+    // 上墙与右边房间只共用一个墙角：右边房间不变形。
+    draft.moveWall(from: .init(x: -1, z: 0), to: .init(x: 4, z: 0), by: 0, -1, floor: "f")
+    let floor = try #require(draft.plan?.floors[0])
+    #expect(floor.rooms[0].outline.first == .init(x: -1, z: -1) && floor.rooms[0].outline[1] == .init(x: 4, z: -1))
+    #expect(floor.rooms[1].outline == [.init(x: 4, z: 0), .init(x: 6, z: 0), .init(x: 6, z: 2), .init(x: 4, z: 2)])
+}
+
+@Test func floorPlanDraftPlacesAndRemovesDevices() throws {
+    var draft = FloorPlanDraft(try samplePlan())
+    // 窗帘落到最近的窗户正中；不支持的种类和已摆放的设备不做修改。
+    let added = [
+        draft.addDevice(did: "c2", type: "curtain", name: "纱帘", at: .init(x: 1, z: 2.5), floor: "f"),
+        draft.addDevice(did: "x", type: "light", name: "灯", at: .init(x: 1, z: 1), floor: "f"),
+        draft.addDevice(did: "55", type: "air-conditioner", name: "空调", at: .init(x: 1, z: 1), floor: "f"),
+        draft.addDevice(did: "f1", type: "fan", name: "风扇", at: .init(x: 5, z: 1), floor: "f"),
+    ]
+    #expect(added == [true, false, false, true])
+    let floor = try #require(draft.plan?.floors[0])
+    let curtain = try #require(floor.devices.first { $0.did == "c2" })
+    #expect(curtain.center == .init(x: 0, z: 2) && curtain.variant == 3 && curtain.elevation == 0)
+    #expect(draft.raw["floors"]?.arrayValue?[0]["Devices"]?.arrayValue?.last?["hostId"]?.stringValue == "uuid")
+    draft.removeDevice("c2")
+    #expect(draft.plan?.floors[0].devices.map(\.did) == ["55", "c1", "f1"])
+}
+
+@Test func floorPlanDraftResizesOpeningsFromOneEnd() throws {
+    var draft = FloorPlanDraft(try samplePlan())
+    // 窗户在 x = 0 的墙上，中心 z = 2、宽 1：拖动 z = 2.5 的一端到 z = 3，另一端 z = 1.5 不动。
+    draft.resizeOpening("2", keeping: .init(x: 0, z: 1.5), dragTo: .init(x: 0.2, z: 3))
+    let window = try #require(draft.plan?.floors[0].openings.first { $0.id == "2" })
+    #expect(window.width == 1.5 && window.center == .init(x: 0, z: 2.25))
+    // 窗帘跟着窗户。
+    #expect(draft.plan?.floors[0].devices.first { $0.did == "c1" }?.center == .init(x: 0, z: 2.25))
+}
+
+@Test func floorPlanDraftMovesOneRoomsWall() throws {
+    var draft = FloorPlanDraft(try samplePlan())
+    // 只移动右边房间的左墙（与客厅共用的一段），客厅不变。
+    draft.moveWall(from: .init(x: 4, z: 2), to: .init(x: 4, z: 0), by: -1, 0, room: "uuid", floor: "f")
+    let floor = try #require(draft.plan?.floors[0])
+    #expect(floor.rooms[1].outline == [.init(x: 3, z: 0), .init(x: 6, z: 0), .init(x: 6, z: 2), .init(x: 3, z: 2)])
+    #expect(floor.rooms[0].outline == [.init(x: 0, z: 0), .init(x: 4, z: 0), .init(x: 4, z: 4), .init(x: 0, z: 4)])
+}
+
+@Test func floorPlanDraftKeepsOpeningsWithinOneWall() throws {
+    var draft = FloorPlanDraft(try samplePlan())
+    // 窗宽 1，拖到墙角外：停在左墙内，离墙角留出余量，不拐到上墙。
+    draft.moveOpening("2", to: .init(x: -0.5, z: 3.9))
+    var window = try #require(draft.plan?.floors[0].openings.first { $0.id == "2" })
+    #expect(window.center.x == 0 && abs(window.center.z - (4 - 0.1 - 0.5)) < 1e-9 && window.width == 1)
+    // 沿墙拖过墙角也留在原来的墙上。
+    draft.moveOpening("2", to: .init(x: 0.1, z: 4.6))
+    #expect(draft.plan?.floors[0].openings.first { $0.id == "2" }?.center.x == 0)
+    // 客厅右墙在 z = 2 处被右边房间的墙角分开：门不跨过交接处。
+    draft.moveOpening("1", to: .init(x: 4, z: 2.4))
+    let door = try #require(draft.plan?.floors[0].openings.first { $0.id == "1" })
+    #expect(door.center.x == 4 && abs(door.center.z - (2 + 0.1 + 0.4)) < 1e-9)
+    // 拉伸不超出这段墙。
+    draft.resizeOpening("2", keeping: .init(x: 0, z: 3.9), dragTo: .init(x: 0, z: -3))
+    window = try #require(draft.plan?.floors[0].openings.first { $0.id == "2" })
+    #expect(abs(window.width - 3.8) < 1e-9 && abs(window.center.z - 2) < 1e-9)
 }

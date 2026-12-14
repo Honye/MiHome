@@ -100,3 +100,19 @@ extension JSONValue: ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, Ex
     public init(arrayLiteral e: JSONValue...) { self = .array(e) }
     public init(dictionaryLiteral e: (String, JSONValue)...) { self = .object(Dictionary(e) { $1 }) }
 }
+
+extension JSONValue {
+    /// 内容相同即视为相等：数值只比较大小，整数 2 与小数 2.0 相等。用于核对写入云端后读回的数据。
+    public func isEquivalent(to other: JSONValue) -> Bool {
+        switch (self, other) {
+        case (.int, .int), (.int, .double), (.double, .int), (.double, .double):
+            return doubleValue == other.doubleValue
+        case (.array(let a), .array(let b)):
+            return a.count == b.count && zip(a, b).allSatisfy { $0.isEquivalent(to: $1) }
+        case (.object(let a), .object(let b)):
+            return a.count == b.count && a.allSatisfy { k, v in b[k].map(v.isEquivalent) ?? false }
+        default:
+            return self == other
+        }
+    }
+}

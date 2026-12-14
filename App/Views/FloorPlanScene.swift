@@ -433,12 +433,19 @@ final class FloorPlanScene {
             ?? floor.rooms.first { $0.contains(f.center) }?.id ?? ""
         furniture[room, default: []] += [(body, palette.furniture, palette.litFurniture), (soft, palette.cushion, palette.litCushion)]
         let tall = min(1.9, height * 0.95)
-        var footprint = (width: 0.6, depth: 0.6)
+        let footprint = FloorPlan.Furniture.footprint(of: f.type)
         switch f.type {
         case let t where t.contains("sofa"):
-            let seats = t.contains("three") ? 3 : t.contains("single") ? 1 : 2
+            let seats = t.contains("three") || t.contains("four") ? 3 : t.contains("single") ? 1 : 2
             let w = Double(seats) * 0.62 + 0.3
-            footprint = (w, 0.9)
+            if t.hasPrefix("four-seat-sofa") {
+                // 四座沙发：三人位加一侧向前伸出的贵妃位，左右两种。整体后移，让占地中心落在家具位置上。
+                n.position.z += 0.35
+                let side = t.hasSuffix("left") ? -1.0 : 1.0, x = side * (w / 2 - 0.36)
+                box(n, x: x, z: 0.62, width: 0.72, depth: 0.76, y: 0.08, height: 0.3, body, round: 0.04)
+                box(n, x: x, z: 0.62, width: 0.68, depth: 0.72, y: 0.38, height: 0.12, soft, round: 0.05)
+                box(n, x: x + side * 0.28, z: 0.62, width: 0.16, depth: 0.76, y: 0.08, height: 0.5, body, round: 0.06)
+            }
             box(n, z: 0.02, width: w, depth: 0.86, y: 0.08, height: 0.3, body, round: 0.04)
             for side in [-1.0, 1.0] { box(n, x: side * (w / 2 - 0.08), z: 0.02, width: 0.16, depth: 0.86, y: 0.08, height: 0.5, body, round: 0.06) }
             box(n, z: -0.36, width: w - 0.04, depth: 0.16, y: 0.08, height: 0.7, body, round: 0.06)
@@ -450,22 +457,21 @@ final class FloorPlanScene {
             }
             legs(n, x: w / 2 - 0.08, z: 0.34, height: 0.08, body, t: 0.04)
         case let t where t.contains("bed") && !t.contains("bedside"):
-            let w = t.contains("single") ? 1.2 : 1.8
-            footprint = (w + 0.1, 2.1)
+            let w = t == "child-bed" ? 0.9 : t.contains("single") ? 1.2 : 1.8
             box(n, z: 0.03, width: w + 0.06, depth: 2.04, height: 0.3, body, round: 0.03)
             box(n, z: 0.05, width: w - 0.04, depth: 1.95, y: 0.3, height: 0.2, soft, round: 0.06)
             // 被子盖住床尾三分之二。
             box(n, z: 0.38, width: w + 0.02, depth: 1.3, y: 0.42, height: 0.12, soft, round: 0.06)
             box(n, z: -0.99, width: w + 0.12, depth: 0.1, height: 1.0, body, round: 0.05)
-            for x in (t.contains("single") ? [0.0] : [-0.43, 0.43]) {
+            for x in (w < 1.5 ? [0.0] : [-0.43, 0.43]) {
                 box(n, x: x, z: -0.72, width: 0.62, depth: 0.34, y: 0.5, height: 0.14, soft, round: 0.07)
             }
         case let t where t.contains("dinner"):
-            footprint = (1.3, 1.7)
-            // 圆角桌面，一侧两把四条腿的椅子，另一侧一条长板凳。
-            slab(n, width: 1.2, depth: 0.8, y: 0.71, height: 0.04, corner: 0.12, body)
-            legs(n, x: 0.5, z: 0.3, height: 0.71, body)
-            for x in [-0.3, 0.3] {
+            // 圆角桌面，一侧两把（大餐桌三把）四条腿的椅子，另一侧一条长板凳。
+            let large = t == "dinner-table-6", tw = large ? 1.7 : 1.2
+            slab(n, width: tw, depth: 0.8, y: 0.71, height: 0.04, corner: 0.12, body)
+            legs(n, x: tw / 2 - 0.1, z: 0.3, height: 0.71, body)
+            for x in large ? [-0.55, 0, 0.55] : [-0.3, 0.3] {
                 let z = 0.62
                 box(n, x: x, z: z, width: 0.42, depth: 0.42, y: 0.43, height: 0.04, soft, round: 0.01)
                 for lx in [-0.18, 0.18] { for lz in [-0.18, 0.18] {
@@ -473,22 +479,33 @@ final class FloorPlanScene {
                 } }
                 box(n, x: x, z: z + 0.19, width: 0.42, depth: 0.04, y: 0.47, height: 0.42, body, round: 0.01)
             }
-            slab(n, z: -0.56, width: 1.1, depth: 0.3, y: 0.41, height: 0.05, corner: 0.04, soft)
-            legs(n, x: 0.47, z: 0.1, oz: -0.56, height: 0.41, body, t: 0.035)
+            slab(n, z: -0.56, width: tw - 0.1, depth: 0.3, y: 0.41, height: 0.05, corner: 0.04, soft)
+            legs(n, x: tw / 2 - 0.13, z: 0.1, oz: -0.56, height: 0.41, body, t: 0.035)
+        case "desk":
+            // 书桌：桌面、一侧抽屉柜和一把椅子。
+            slab(n, z: -0.15, width: 1.2, depth: 0.6, y: 0.72, height: 0.04, corner: 0.02, body)
+            legs(n, x: 0.56, z: 0.26, oz: -0.15, height: 0.72, body)
+            box(n, x: -0.38, z: -0.15, width: 0.4, depth: 0.52, height: 0.6, soft, round: 0.01)
+            box(n, z: 0.3, width: 0.46, depth: 0.44, y: 0.44, height: 0.05, soft, round: 0.03)
+            box(n, z: 0.5, width: 0.44, depth: 0.05, y: 0.49, height: 0.4, soft, round: 0.02)
+            box(n, z: 0.3, width: 0.05, depth: 0.05, height: 0.44, body, round: 0)
+        case "tea-table":
+            slab(n, width: 1.1, depth: 0.55, y: 0.38, height: 0.04, corner: 0.08, body)
+            box(n, width: 1.0, depth: 0.46, y: 0.1, height: 0.02, soft, round: 0.01)
+            legs(n, x: 0.48, z: 0.2, height: 0.38, body, t: 0.035)
         case "TV-cabinet":
-            footprint = (1.8, 0.42)
             box(n, width: 1.8, depth: 0.4, y: 0.08, height: 0.36, body)
             legs(n, x: 0.82, z: 0.15, height: 0.08, body)
             box(n, z: -0.12, width: 1.45, depth: 0.04, y: 0.58, height: 0.82, screen, round: 0.01)
             box(n, z: -0.1, width: 0.3, depth: 0.16, y: 0.44, height: 0.03, screen)
             box(n, z: -0.12, width: 0.06, depth: 0.04, y: 0.44, height: 0.15, screen, round: 0)
-        case "high-cabinet", "low-cabinet", "bedside-table", "cupboard-universal", "sink", "table-universal":
+        case "high-cabinet", "low-cabinet", "bedside-table", "cupboard-universal", "cupboard-stove", "sink", "table-universal":
             let spec: [String: (Double, Double, Double, Int)] = [
                 "high-cabinet": (0.8, 0.4, tall, 2), "low-cabinet": (0.8, 0.4, 0.85, 2), "bedside-table": (0.45, 0.4, 0.5, 1),
-                "cupboard-universal": (0.8, 0.6, 0.88, 2), "sink": (0.8, 0.6, 0.85, 2), "table-universal": (0.4, 0.4, 0.85, 1),
+                "cupboard-universal": (0.8, 0.6, 0.88, 2), "cupboard-stove": (0.8, 0.6, 0.88, 2), "sink": (0.8, 0.6, 0.85, 2),
+                "table-universal": (0.4, 0.4, 0.85, 1),
             ]
             let (w, d, h, doors) = spec[f.type]!
-            footprint = (w, d)
             box(n, width: w, depth: d, height: h, body)
             // 柜门缝和把手。
             let gap = 0.012, dw = (w - gap * Double(doors + 1)) / Double(doors)
@@ -499,8 +516,12 @@ final class FloorPlanScene {
                 box(n, x: x + (doors == 1 ? 0 : (i == 0 ? 1 : -1) * (dw / 2 - 0.05)), z: d / 2 + 0.02, width: 0.015, depth: 0.014,
                     y: h * (f.type == "high-cabinet" ? 0.45 : 0.75), height: min(0.2, h * 0.15), body, round: 0)
             }
-            if f.type == "sink" || f.type == "cupboard-universal" {
+            if f.type == "sink" || f.type.hasPrefix("cupboard") {
                 box(n, z: 0.02, width: w + 0.02, depth: d + 0.02, y: h, height: 0.03, soft, round: 0.005)
+            }
+            if f.type == "cupboard-stove" {
+                // 两个深色灶眼。
+                for x in [-0.19, 0.19] { slab(n, x: x, z: 0.02, width: 0.26, depth: 0.26, y: h + 0.03, height: 0.012, corner: 0.13, screen) }
             }
             if f.type == "sink" {
                 // 深色圆角水盆，后面一个亮色的弯管水龙头，便于辨认。
@@ -514,7 +535,6 @@ final class FloorPlanScene {
                 box(n, x: 0.04, z: back, width: 0.06, depth: 0.015, y: top + 0.12, height: 0.015, tap, round: 0)
             }
         case "toilet":
-            footprint = (0.42, 0.7)
             box(n, z: -0.27, width: 0.4, depth: 0.17, height: 0.78, soft, round: 0.04)
             // 坐便和马桶圈俯视呈 D 形：后部方、前部半圆。
             rounded(n, back: -0.2, front: 0.31, width: 0.34, height: 0.37, soft, round: 0.03)
@@ -564,8 +584,9 @@ final class FloorPlanScene {
             let n = item(at: d.center, rotation: d.rotation)
             // 晾衣架的长边沿局部 z，和空调相差 90°；对照米家，它与窗户所在的墙平行。
             let top = min(height, d.elevation + 0.35)
-            box(n, width: 0.14, depth: 1.4, y: top - 0.08, height: 0.08, m, round: 0.03)
-            for x in [-0.06, 0.06] {
+            // 吸顶的机身在中间，两根晾杆分在两侧，与平面编辑中的样子一致。
+            box(n, width: 0.36, depth: 1.4, y: top - 0.08, height: 0.08, m, round: 0.03)
+            for x in [-0.15, 0.15] {
                 box(n, x: x, width: 0.03, depth: 1.5, y: d.elevation, height: 0.03, m, round: 0)
                 for z in [-0.6, 0.6] { box(n, x: x, z: z, width: 0.012, depth: 0.012, y: d.elevation, height: top - 0.08 - d.elevation, m, round: 0) }
             }

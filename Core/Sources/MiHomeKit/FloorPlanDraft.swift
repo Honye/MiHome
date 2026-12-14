@@ -1,0 +1,483 @@
+import Foundation
+
+/// 户型的编辑稿。直接在云端原始数据上按 ID 修改，未识别的字段原样保留，保存时整份写回。
+/// 是值类型，撤销只需保留之前的副本。
+public struct FloorPlanDraft: Hashable, Sendable {
+    public private(set) var raw: JSONValue
+
+    public init(_ plan: FloorPlan) { raw = plan.raw }
+
+    /// 当前内容；改到没有可显示的房间时为 nil。
+    public var plan: FloorPlan? { FloorPlan(raw) }
+
+    // MARK: 家具
+
+    public mutating func moveFurniture(_ id: String, to p: FloorPlan.Point) {
+        update("Furniture", id) { item, floor in
+            item["position"] = Self.position(p, y: item["position"]?["y"])
+            if let room = floor.rooms.first(where: { $0.contains(p) }) { item["hostId"] = .string(room.id) }
+        }
+    }
+
+    /// 设置朝向，单位为度，从上往下看顺时针为正。
+    public mutating func rotateFurniture(_ id: String, to degrees: Double) {
+        update("Furniture", id) { item, _ in item["rotation"] = Self.rotation(degrees, item["rotation"]) }
+    }
+
+    public mutating func deleteFurniture(_ id: String) { remove("Furniture", id) }
+
+    /// 添加家具，返回新家具的 ID。字段与米家 App 创建的一致。
+    @discardableResult
+    public mutating func addFurniture(type: String, name: String, at p: FloorPlan.Point, rotation: Double = 0, floor floorId: String) -> String {
+        let id = UUID().uuidString.lowercased()
+        let room = plan?.floors.first { $0.id == floorId }?.rooms.first { $0.contains(p) }
+        var item: [String: JSONValue] = [
+            "id": .string(id), "type": .string(type), "name": .string(name),
+            "position": Self.position(p, y: nil), "rotation": Self.rotation(rotation, nil),
+            "scale": ["x": 1, "y": 1, "z": 1],
+        ]
+        if let room { item["hostId"] = .string(room.id) }
+        append("Furniture", .object(item), floor: floorId)
+        return id
+    }
+
+    // MARK: 设备
+
+    public mutating func moveDevice(_ did: String, to p: FloorPlan.Point) {
+        update("Devices", did, key: "did") { item, floor in
+            item["position"] = Self.position(p, y: item["position"]?["y"])
+            if let room = floor.rooms.first(where: { $0.contains(p) }) { item["hostId"] = .string(room.id) }
+        }
+    }
+
+    public mutating func rotateDevice(_ did: String, to degrees: Double) {
+        update("Devices", did, key: "did") { item, _ in item["rotation"] = Self.rotation(degrees, item["rotation"]) }
+    }
+
+    /// 把设备摆进户型。type 是户型中的设备种类（见 FloorPlan.PlacedDevice.placeTypes），不支持的种类不做修改。
+    /// 窗帘落在最近的窗户正中，门锁和门铃落在最近的门上；挂墙和吊顶的设备按常见高度摆放。字段与米家 App 创建的一致。
+    @discardableResult
+    public mutating func addDevice(did: String, type: String, name: String, at p: FloorPlan.Point, floor floorId: String) -> Bool {
+        guard let placeType = FloorPlan.PlacedDevice.placeTypes[type]?.first,
+              let floor = plan?.floors.first(where: { $0.id == floorId }),
+              !floor.devices.contains(where: { $0.did == did }) else { return false }
+        var spot = p
+        if placeType == 3 || placeType == 4 {
+            let isDoor = placeType == 4
+            guard let o = floor.openings.filter({ $0.isDoor == isDoor }).min(by: { $0.center.distance(to: p) < $1.center.distance(to: p) }) else { return false }
+            spot = o.center
+        }
+        let elevation: Double = switch placeType {
+        case 1: 0.75
+        case 2: type == "air-conditioner" ? 1.47 : 1.2
+        case 6: 1.5
+        default: 0
+        }
+        let room = floor.rooms.first { $0.contains(spot) } ?? floor.rooms.first { floor.rooms(around: spot).contains($0.id) }
+        var item: [String: JSONValue] = [
+            "id": .string(did), "did": .string(did), "type": .string(type), "curType": .int(Int64(placeType)), "name": .string(name),
+            "position": Self.position(spot, y: .double(elevation)), "rotation": Self.rotation(0, nil),
+            "scale": placeType == 3 ? 0 : 1,
+        ]
+        if let room { item["hostId"] = .string(room.id) }
+        append("Devices", .object(item), floor: floorId)
+        return true
+    }
+
+    /// 把设备从户型中移出，设备本身不受影响。
+    public mutating func removeDevice(_ did: String) { remove("Devices", did, key: "did") }
+
+    // MARK: 门窗
+
+    /// 把门窗移到最近的一段墙上，并重新确定它两侧的房间。门窗整个落在这段墙内，不跨过墙角和墙的交接处；
+    /// 墙不够宽时放到能放下的墙上，都放不下时收窄。
+    public mutating func moveOpening(_ id: String, to p: FloorPlan.Point) {
+        guard let floor = plan?.floors.first(where: { $0.openings.contains { $0.id == id } }),
+              let o = floor.openings.first(where: { $0.id == id }),
+              let spot = floor.openingSpot(near: p, width: o.width, prefer: floor.wallSegment(at: o.center)) else { return }
+        place(id, at: spot.point, width: spot.width, floor: floor, from: o.center)
+    }
+
+    public mutating func setOpeningWidth(_ id: String, _ width: Double) {
+        update("Opening", id) { item, _ in item["width"] = .double(Self.round(max(0.3, width))) }
+    }
+
+    /// 拖动门窗的一端改变宽度，另一端 fixed 不动；拖动的一端不超出所在的这段墙。
+    public mutating func resizeOpening(_ id: String, keeping fixed: FloorPlan.Point, dragTo end: FloorPlan.Point) {
+        guard let floor = plan?.floors.first(where: { $0.openings.contains { $0.id == id } }),
+              let o = floor.openings.first(where: { $0.id == id }), let wall = floor.wallSegment(at: o.center) else { return }
+        let (a, b) = wall
+        let l = a.distance(to: b), ux = (b.x - a.x) / l, uz = (b.z - a.z) / l
+        func along(_ p: FloorPlan.Point) -> Double { (p.x - a.x) * ux + (p.z - a.z) * uz }
+        let m = FloorPlan.Floor.openingMargin
+        let tf = min(max(along(fixed), m), l - m), te = min(max(along(end), m), l - m)
+        // 拉伸方向：从不动的一端指向门窗中心。
+        let sign: Double = along(o.center) >= tf ? 1 : -1
+        let room = sign > 0 ? l - m - tf : tf - m
+        let width = min(room, max(0.3, Self.round((te - tf) * sign)))
+        guard width >= 0.3 else { return }
+        let c = tf + sign * width / 2
+        place(id, at: .init(x: a.x + ux * c, z: a.z + uz * c), width: width, floor: floor, from: o.center)
+    }
+
+    private mutating func place(_ id: String, at p: FloorPlan.Point, width: Double, floor: FloorPlan.Floor, from old: FloorPlan.Point) {
+        update("Opening", id) { item, _ in
+            item["worldPositions"] = [Self.position(p, y: item["worldPositions"]?.arrayValue?.first?["y"])]
+            item["width"] = .double(Self.round(width))
+            item["hosts"] = .array(floor.rooms(around: p).map { .string($0) })
+        }
+        moveCurtains(from: old, to: p)
+    }
+
+    /// 在离 p 最近、放得下的墙上添加门或窗，返回新门窗的 ID。
+    @discardableResult
+    public mutating func addOpening(isDoor: Bool, at p: FloorPlan.Point, floor floorId: String) -> String? {
+        guard let floor = plan?.floors.first(where: { $0.id == floorId }),
+              let wall = floor.openingSpot(near: p, width: isDoor ? 0.8 : 1.2) else { return nil }
+        // 与米家 App 新建的一致：窗高 1.35、离地 0.35；门高取户型设置的 doorsHeight（默认 1.4）、离地 0.01。
+        // 墙较矮时压低，顶部不碰到墙顶。
+        let wallHeight = raw["settings"]?["wallsHeight"]?.doubleValue ?? 2.8
+        let height = min(isDoor ? raw["settings"]?["doorsHeight"]?.doubleValue ?? 1.4 : 1.35, wallHeight - 0.25)
+        let sill = isDoor ? 0.01 : max(0.01, min(0.35, wallHeight - 0.25 - height))
+        // 门窗 ID 是递增的数字。
+        let next = (floor.openings.compactMap { Int($0.id) }.max() ?? 0) + 1
+        let item: [String: JSONValue] = [
+            "id": .string(String(next)), "type": .string(isDoor ? "Door" : "Window"),
+            "worldPositions": [Self.position(wall.point, y: nil)],
+            "width": .double(Self.round(wall.width)), "height": .double(Self.round(height)), "ypos": .double(Self.round(sill)),
+            "hosts": .array(floor.rooms(around: wall.point).map { .string($0) }),
+        ]
+        append("Opening", .object(item), floor: floorId)
+        return String(next)
+    }
+
+    public mutating func deleteOpening(_ id: String) { remove("Opening", id) }
+
+    // MARK: 房间
+
+    /// 以 center 为中心添加一间矩形空房间，返回新房间的 ID。还没有对应的米家房间，名称为空。
+    @discardableResult
+    public mutating func addRoom(at center: FloorPlan.Point, width: Double = 3, depth: Double = 3, floor floorId: String) -> String {
+        let id = UUID().uuidString.lowercased(), w = width / 2, d = depth / 2
+        let corners = [(-w, -d), (w, -d), (w, d), (-w, d)].map { FloorPlan.Point(x: center.x + $0.0, z: center.z + $0.1) }
+        let room: [String: JSONValue] = [
+            "type": "Room", "id": .string(id), "name": "", "area": 0,
+            "worldPositions": [.array(corners.map { Self.position($0, y: nil) })],
+        ]
+        append("Rooms", .object(room), floor: floorId)
+        return id
+    }
+
+    /// 删除房间。不再落在任何墙上的门窗一并删除；其中的家具和设备保留。
+    public mutating func deleteRoom(_ id: String) {
+        remove("Rooms", id)
+        guard let plan, case .array(let floors) = raw["floors"] ?? .null else { return }
+        for (index, f) in floors.enumerated() {
+            let floorId = f["id"]?.stringValue ?? String(index)
+            guard let floor = plan.floors.first(where: { $0.id == floorId }) else { continue }
+            let stranded = Set(floor.openings.filter { floor.rooms(around: $0.center).isEmpty }.map(\.id))
+            guard !stranded.isEmpty else { continue }
+            updateFloor(floorId) { f in
+                f["Opening"] = .array((f["Opening"]?.arrayValue ?? []).filter { !stranded.contains($0["id"]?.stringValue ?? "") })
+            }
+        }
+    }
+
+    /// 把户型房间对应到米家房间：房间 ID 改为米家房间 ID，名称随之改变，家具、设备、门窗和灯位中的引用一起更新。
+    /// 新 ID 已被其他房间使用时不做修改。
+    public mutating func linkRoom(_ id: String, to newId: String, name: String) {
+        guard id != newId, plan?.floors.contains(where: { $0.rooms.contains { $0.id == newId } }) == false else {
+            if id == newId { renameRoom(id, name) }
+            return
+        }
+        func replace(_ v: JSONValue) -> JSONValue {
+            switch v {
+            case .object(var o):
+                for (k, x) in o {
+                    if ["id", "hostId"].contains(k), x.stringValue == id, case .string = x { o[k] = .string(newId) }
+                    else if k == "hosts", case .array(let hosts) = x { o[k] = .array(hosts.map { $0.stringValue == id ? .string(newId) : $0 }) }
+                    else { o[k] = replace(x) }
+                }
+                // 房间和灯位里的名称跟着换。
+                if o["id"]?.stringValue == newId, o["name"] != nil, o["worldPositions"] != nil || o["lights"] != nil { o["name"] = .string(name) }
+                return .object(o)
+            case .array(let a): return .array(a.map(replace))
+            default: return v
+            }
+        }
+        raw = replace(raw)
+    }
+
+    private mutating func renameRoom(_ id: String, _ name: String) {
+        update("Rooms", id) { room, _ in room["name"] = .string(name) }
+    }
+
+    /// 平移一面墙。只移动以这两点为两端的墙：所在房间以及完整共用这面墙的相邻房间一起变，
+    /// 只共用一个墙角的房间不受影响。墙上的门窗和窗帘跟着平移。
+    /// room 不为空时只移动这个房间的墙，相邻房间不变（与米家 App 一致）。
+    public mutating func moveWall(from a: FloorPlan.Point, to b: FloorPlan.Point, by dx: Double, _ dz: Double, room roomId: String? = nil, floor floorId: String) {
+        guard dx != 0 || dz != 0, let floor = plan?.floors.first(where: { $0.id == floorId }) else { return }
+        let tolerance = 0.01
+        func shifted(_ p: FloorPlan.Point) -> FloorPlan.Point { .init(x: p.x + dx, z: p.z + dz) }
+        let onWall = floor.openings.filter { segmentDistance($0.center, a, b) < 0.1 }
+        let before = Dictionary(floor.rooms.map { ($0.id, $0.bounds) }, uniquingKeysWith: { x, _ in x })
+        updateFloor(floorId) { f in
+            f["Rooms"] = f["Rooms"].map { rooms in
+                Self.mapArray(rooms) { room in
+                    guard case .object(var room) = room, roomId == nil || room["id"]?.stringValue == roomId,
+                          case .array(var rings) = room["worldPositions"] ?? .null,
+                          case .array(var ring) = rings.first ?? .null else { return room }
+                    let points = ring.map { v in FloorPlan.Point(x: v["x"]?.doubleValue ?? .nan, z: v["z"]?.doubleValue ?? .nan) }
+                    var moving = Set<Int>()
+                    for i in points.indices {
+                        let j = (i + 1) % points.count, p = points[i], q = points[j]
+                        if (p.distance(to: a) < tolerance && q.distance(to: b) < tolerance) || (p.distance(to: b) < tolerance && q.distance(to: a) < tolerance) {
+                            moving.formUnion([i, j])
+                        }
+                    }
+                    guard !moving.isEmpty else { return .object(room) }
+                    for i in moving { ring[i] = Self.position(shifted(points[i]), y: ring[i]["y"]) }
+                    rings[0] = .array(ring)
+                    room["worldPositions"] = .array(rings)
+                    return .object(room)
+                }
+            }
+            f["Opening"] = f["Opening"].map { openings in
+                Self.mapArray(openings) { o in
+                    guard let id = o["id"]?.stringValue, let old = onWall.first(where: { $0.id == id }), case .object(var o) = o else { return o }
+                    o["worldPositions"] = [Self.position(shifted(old.center), y: o["worldPositions"]?.arrayValue?.first?["y"])]
+                    return .object(o)
+                }
+            }
+        }
+        for o in onWall { moveCurtains(from: o.center, to: shifted(o.center)) }
+        scaleLights(from: before, floor: floorId)
+    }
+
+    // MARK: 墙角
+
+    /// 移动墙角。所有房间中位于同一位置的墙角一起移动，共用的墙不会分开；
+    /// 相邻墙上的门窗按原来在墙上的比例跟着移动，吸顶灯位置随房间范围缩放。
+    public mutating func moveCorner(at old: FloorPlan.Point, to new: FloorPlan.Point, floor floorId: String) {
+        guard let floor = plan?.floors.first(where: { $0.id == floorId }) else { return }
+        let tolerance = 0.01
+        func moved(_ p: FloorPlan.Point) -> FloorPlan.Point { p.distance(to: old) < tolerance ? new : p }
+        // 先记下门窗在哪面墙上的什么位置。
+        var follow: [String: (a: FloorPlan.Point, b: FloorPlan.Point, t: Double)] = [:]
+        for o in floor.openings {
+            for room in floor.rooms {
+                for (a, b) in room.edges where segmentDistance(o.center, a, b) < 0.1 && (a.distance(to: old) < tolerance || b.distance(to: old) < tolerance) {
+                    let l = a.distance(to: b)
+                    follow[o.id] = (a, b, ((o.center.x - a.x) * (b.x - a.x) + (o.center.z - a.z) * (b.z - a.z)) / (l * l))
+                }
+            }
+        }
+        let before = Dictionary(floor.rooms.map { ($0.id, $0.bounds) }, uniquingKeysWith: { a, _ in a })
+        var curtainMoves: [(FloorPlan.Point, FloorPlan.Point)] = []
+        defer { for (a, b) in curtainMoves { moveCurtains(from: a, to: b) } }
+        updateFloor(floorId) { f in
+            f["Rooms"] = f["Rooms"].map { rooms in
+                Self.mapArray(rooms) { room in
+                    guard case .object(var room) = room else { return room }
+                    room["worldPositions"] = room["worldPositions"].map { rings in
+                        .array((rings.arrayValue ?? []).map { ring in
+                            .array((ring.arrayValue ?? []).map { v in
+                                guard let x = v["x"]?.doubleValue, let z = v["z"]?.doubleValue,
+                                      FloorPlan.Point(x: x, z: z).distance(to: old) < tolerance else { return v }
+                                return Self.position(new, y: v["y"])
+                            })
+                        })
+                    }
+                    return .object(room)
+                }
+            }
+            f["Opening"] = f["Opening"].map { openings in
+                Self.mapArray(openings) { o in
+                    guard let id = o["id"]?.stringValue, let w = follow[id], case .object(var o) = o else { return o }
+                    let a = moved(w.a), b = moved(w.b)
+                    let p = FloorPlan.Point(x: a.x + (b.x - a.x) * w.t, z: a.z + (b.z - a.z) * w.t)
+                    o["worldPositions"] = [Self.position(p, y: o["worldPositions"]?.arrayValue?.first?["y"])]
+                    curtainMoves.append((floor.openings.first { $0.id == id }!.center, p))
+                    return .object(o)
+                }
+            }
+        }
+        scaleLights(from: before, floor: floorId)
+    }
+
+    /// 吸顶灯按房间外框的缩放跟着移动。before 是改动前各房间的外框。
+    private mutating func scaleLights(from before: [String: FloorPlan.Room.Bounds], floor floorId: String) {
+        guard let after = plan?.floors.first(where: { $0.id == floorId }) else { return }
+        let changed = after.rooms.filter { before[$0.id] != nil && before[$0.id]! != $0.bounds }
+        guard !changed.isEmpty, case .array(var lights) = raw["lights"] ?? .null else { return }
+        for i in lights.indices where lights[i]["floorId"]?.stringValue == floorId || lights.count == 1 {
+            guard case .object(var entry) = lights[i], case .array(var rooms) = entry["roomLights"] ?? .null else { continue }
+            for j in rooms.indices {
+                guard case .object(var r) = rooms[j], let id = r["id"]?.stringValue,
+                      let room = changed.first(where: { $0.id == id }), let from = before[id] else { continue }
+                let to = room.bounds
+                let sx = (to.maxX - to.minX) / max(0.01, from.maxX - from.minX), sz = (to.maxZ - to.minZ) / max(0.01, from.maxZ - from.minZ)
+                r["lights"] = r["lights"].map { list in
+                    Self.mapArray(list) { l in
+                        guard let x = l["x"]?.doubleValue, let z = l["z"]?.doubleValue, case .object(var l) = l else { return l }
+                        l["x"] = .double(to.minX + (x - from.minX) * sx)
+                        l["z"] = .double(to.minZ + (z - from.minZ) * sz)
+                        if let size = l["size"]?.doubleValue { l["size"] = .double(size * min(sx, sz)) }
+                        return .object(l)
+                    }
+                }
+                rooms[j] = .object(r)
+            }
+            entry["roomLights"] = .array(rooms)
+            lights[i] = .object(entry)
+        }
+        set("lights", .array(lights))
+    }
+
+    /// 窗帘摆在窗户正中，窗户移动时跟着移动。
+    private mutating func moveCurtains(from old: FloorPlan.Point, to new: FloorPlan.Point) {
+        guard old != new else { return }
+        let curtains = plan?.floors.flatMap(\.devices).filter { $0.type == "curtain" && $0.center.distance(to: old) < 0.05 } ?? []
+        for c in curtains {
+            update("Devices", c.did, key: "did") { item, _ in
+                item["position"] = Self.position(new, y: item["position"]?["y"])
+            }
+        }
+    }
+
+    // MARK: 原始数据的读写
+
+    /// 楼层在原始数据里的位置。与 FloorPlan 的解析一致：没有 id 时用序号。
+    private func floorIndex(_ floorId: String) -> Int? {
+        raw["floors"]?.arrayValue?.indices.first { i in
+            (raw["floors"]?.arrayValue?[i]["id"]?.stringValue ?? String(i)) == floorId
+        }
+    }
+
+    private mutating func set(_ key: String, _ value: JSONValue) {
+        guard case .object(var o) = raw else { return }
+        o[key] = value
+        raw = .object(o)
+    }
+
+    private mutating func updateFloor(_ floorId: String, _ change: (inout [String: JSONValue]) -> Void) {
+        guard let index = floorIndex(floorId), case .array(var floors) = raw["floors"] ?? .null,
+              case .object(var f) = floors[index] else { return }
+        change(&f)
+        floors[index] = .object(f)
+        set("floors", .array(floors))
+    }
+
+    /// 在所有楼层中找到 ID 匹配的一项并修改；回调里同时给出修改前的楼层，用于判断所在房间。
+    private mutating func update(_ list: String, _ id: String, key: String = "id",
+                                 _ change: (inout [String: JSONValue], FloorPlan.Floor) -> Void) {
+        guard let plan, case .array(let floors) = raw["floors"] ?? .null else { return }
+        for (index, f) in floors.enumerated() {
+            let floorId = f["id"]?.stringValue ?? String(index)
+            guard let floor = plan.floors.first(where: { $0.id == floorId }),
+                  f[list]?.arrayValue?.contains(where: { $0[key]?.stringValue == id }) == true else { continue }
+            updateFloor(floorId) { f in
+                f[list] = f[list].map { items in
+                    Self.mapArray(items) { item in
+                        guard item[key]?.stringValue == id, case .object(var o) = item else { return item }
+                        change(&o, floor)
+                        return .object(o)
+                    }
+                }
+            }
+            return
+        }
+    }
+
+    private mutating func remove(_ list: String, _ id: String, key: String = "id") {
+        guard case .array(let floors) = raw["floors"] ?? .null else { return }
+        for (index, f) in floors.enumerated() where f[list]?.arrayValue?.contains(where: { $0[key]?.stringValue == id }) == true {
+            updateFloor(f["id"]?.stringValue ?? String(index)) { f in
+                f[list] = .array((f[list]?.arrayValue ?? []).filter { $0[key]?.stringValue != id })
+            }
+        }
+    }
+
+    private mutating func append(_ list: String, _ item: JSONValue, floor floorId: String) {
+        updateFloor(floorId) { f in f[list] = .array((f[list]?.arrayValue ?? []) + [item]) }
+    }
+
+    private static func mapArray(_ v: JSONValue, _ transform: (JSONValue) -> JSONValue) -> JSONValue {
+        guard case .array(let a) = v else { return v }
+        return .array(a.map(transform))
+    }
+
+    /// 保留到毫米。
+    private static func round(_ v: Double) -> Double { (v * 1000).rounded() / 1000 }
+
+    private static func position(_ p: FloorPlan.Point, y: JSONValue?) -> JSONValue {
+        ["x": .double(round(p.x)), "y": y ?? 0, "z": .double(round(p.z))]
+    }
+
+    private static func rotation(_ degrees: Double, _ old: JSONValue?) -> JSONValue {
+        let d = (degrees.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+        return ["x": old?["x"] ?? 0, "y": .double(round(d)), "z": old?["z"] ?? 0]
+    }
+}
+
+extension FloorPlan.Room {
+    /// 各面墙的两端。
+    public var edges: [(FloorPlan.Point, FloorPlan.Point)] {
+        outline.indices.map { (outline[$0], outline[($0 + 1) % outline.count]) }
+    }
+
+    struct Bounds: Equatable { let minX, maxX, minZ, maxZ: Double }
+
+    var bounds: Bounds {
+        Bounds(minX: outline.map(\.x).min()!, maxX: outline.map(\.x).max()!, minZ: outline.map(\.z).min()!, maxZ: outline.map(\.z).max()!)
+    }
+}
+
+extension FloorPlan.Floor {
+    /// 离 p 最近的墙上的点。
+    /// 门窗两端离墙角（墙的交接处）至少留出的距离：半个墙厚再多留一点。
+    static let openingMargin = 0.1
+
+    /// 门窗能放的位置：整个落在一段墙内，两端不碰墙角和墙的交接处（各段墙已在交接处断开）。
+    /// 优先放得下原宽度的墙；都放不下时用离得最近的墙并收窄，墙太短（不到 0.3 米）则不放。
+    /// prefer 为门窗当前所在的墙：拖动时留在这面墙上，指针明显靠近别的墙才换过去。
+    public func openingSpot(near p: FloorPlan.Point, width: Double,
+                            prefer: (from: FloorPlan.Point, to: FloorPlan.Point)? = nil) -> (point: FloorPlan.Point, width: Double)? {
+        let m = Self.openingMargin
+        var best: (point: FloorPlan.Point, width: Double, score: Double)?
+        for (a, b) in wallSegments {
+            let l = a.distance(to: b), w = min(width, l - 2 * m)
+            guard w >= 0.3 else { continue }
+            let ux = (b.x - a.x) / l, uz = (b.z - a.z) / l
+            let t = min(max((p.x - a.x) * ux + (p.z - a.z) * uz, m + w / 2), l - m - w / 2)
+            let q = FloorPlan.Point(x: a.x + ux * t, z: a.z + uz * t)
+            // 放不下原宽度的墙排在后面。
+            let current = prefer.map { a.distance(to: $0.from) < 0.01 && b.distance(to: $0.to) < 0.01 } ?? false
+            let score = q.distance(to: p) + (w < width - 0.001 ? 1000 : 0) - (current ? 0.6 : 0)
+            if best == nil || score < best!.score { best = (q, w, score) }
+        }
+        return best.map { ($0.point, $0.width) }
+    }
+
+    public func nearestWallPoint(to p: FloorPlan.Point) -> (point: FloorPlan.Point, distance: Double)? {
+        var best: (point: FloorPlan.Point, distance: Double)?
+        for (a, b) in wallSegments {
+            let dx = b.x - a.x, dz = b.z - a.z, l = dx * dx + dz * dz
+            let t = l == 0 ? 0 : max(0, min(1, ((p.x - a.x) * dx + (p.z - a.z) * dz) / l))
+            let q = FloorPlan.Point(x: a.x + t * dx, z: a.z + t * dz)
+            if best == nil || q.distance(to: p) < best!.distance { best = (q, q.distance(to: p)) }
+        }
+        return best
+    }
+
+    /// 墙上某点两侧的房间。
+    public func rooms(around p: FloorPlan.Point) -> [String] {
+        rooms.filter { room in room.edges.contains { segmentDistance(p, $0.0, $0.1) < 0.05 } }.map(\.id)
+    }
+
+    /// 所有房间的墙角，同一位置只算一次。
+    public var corners: [FloorPlan.Point] {
+        var seen = Set<[Int]>()
+        return rooms.flatMap(\.outline).filter { seen.insert([Int(($0.x * 100).rounded()), Int(($0.z * 100).rounded())]).inserted }
+    }
+}

@@ -96,11 +96,19 @@ public actor CloudClient {
         return all
     }
 
-    /// 在米家 App 中创建的 3D 户型；没有创建时为 nil。只读，不修改云端户型。
+    /// 在米家 App 中创建的 3D 户型；没有创建时为 nil。
     public func floorPlan(of home: Home) async throws -> FloorPlan? {
         FloorPlan(try await call("/3dhome/get_user_floorplan_data", [
             "home_id": .string(home.id), "owner_uid": .string(home.ownerId),
         ]))
+    }
+
+    /// 整份写回户型，米家 App 中的户型随之改变。raw 须是完整的户型数据，通常来自 FloorPlanDraft。
+    /// 共享家庭同样可以写入。
+    public func saveFloorPlan(_ raw: JSONValue, of home: Home) async throws {
+        _ = try await call("/3dhome/save_user_floorplan_data", [
+            "home_id": .string(home.id), "owner_uid": .string(home.ownerId), "data": raw,
+        ])
     }
 
     // MARK: 属性与动作

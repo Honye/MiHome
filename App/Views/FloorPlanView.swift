@@ -2,6 +2,7 @@ import MiHomeKit
 import SwiftUI
 
 /// 概览页的 3D 户型：有灯亮着的房间会亮起，摆放的设备显示当前状态；点按房间或设备可查看并控制。
+/// “编辑户型”打开平面编辑器，保存后写回米家云。
 struct FloorPlanSection: View {
     @Environment(HomeStore.self) private var store
     let home: Home
@@ -10,6 +11,10 @@ struct FloorPlanSection: View {
     @State private var floorId: String?
     @State private var roomId: String?
     @State private var camera = FloorPlanCamera()
+    @State private var editing = false
+    @State private var restoring: (date: Date, url: URL)?
+    @State private var busy = false
+    @State private var failure: String?
 
     var body: some View {
         let floor = plan.floors.first { $0.id == floorId } ?? plan.floors[0]
@@ -31,6 +36,8 @@ struct FloorPlanSection: View {
                     }
                     .labelsHidden().fixedSize()
                 }
+                backupMenu
+                Button("编辑户型", systemImage: "pencil") { editing = true }.disabled(busy)
             }
             // 和米家一样按时间切换白天、夜晚两种配色，每分钟检查一次。
             TimelineView(.everyMinute) { context in
@@ -46,6 +53,41 @@ struct FloorPlanSection: View {
             // 画布背景始终偏深，叠加的图标用深色外观。
             .environment(\.colorScheme, .dark)
             if let room = floor.rooms.first(where: { $0.id == roomId }) { details(room, rooms[room.id] ?? nil) }
+        }
+        .sheet(isPresented: $editing) {
+            FloorPlanEditor(home: home, plan: plan, floorId: floor.id)
+        }
+        .confirmationDialog("恢复备份？", isPresented: Binding { restoring != nil } set: { if !$0 { restoring = nil } },
+                            presenting: restoring) { backup in
+            Button("恢复") { restore(backup.url) }
+        } message: { backup in
+            Text("用 \(backup.date.formatted(date: .abbreviated, time: .shortened)) 的备份替换米家云中的户型，米家 App 中的户型也会改变。当前的户型会先备份。")
+        }
+        .alert("没有恢复", isPresented: Binding { failure != nil } set: { if !$0 { failure = nil } }) {
+            Button("好") {}
+        } message: { Text(failure ?? "") }
+    }
+
+    /// 每次保存前自动备份的云端户型，可从这里恢复。
+    @ViewBuilder private var backupMenu: some View {
+        let backups = store.floorPlanBackups(of: home)
+        if busy {
+            ProgressView().controlSize(.small).accessibilityLabel("正在恢复")
+        } else if !backups.isEmpty {
+            Menu("恢复备份", systemImage: "clock.arrow.circlepath") {
+                ForEach(backups, id: \.url) { b in
+                    Button(b.date.formatted(date: .abbreviated, time: .shortened)) { restoring = b }
+                }
+            }
+            .fixedSize()
+        }
+    }
+
+    private func restore(_ url: URL) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do { try await store.restoreFloorPlan(from: url, of: home) } catch { failure = error.localizedDescription }
         }
     }
 
