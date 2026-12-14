@@ -34,8 +34,6 @@ struct MenuPanel: View {
         // 不在这里固定宽度：超出窗口时会盖住边距，量到的安全区就成了零。
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onGeometryChange(for: EdgeInsets.self, of: \.safeAreaInsets) { insets = $0 }
-        // 弹出层的材质会透出深色桌面，使文字发灰、主次颠倒；垫一层窗口底色保证可读，箭头一并覆盖。
-        .background { Color(nsColor: .windowBackgroundColor).opacity(0.85).ignoresSafeArea() }
         .onChange(of: requiredSize, initial: true) { _, size in if let size { onSizeChange(size) } }
     }
 
@@ -119,7 +117,8 @@ struct MenuPanel: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 10))
+        // 面板本身已是玻璃，磁贴再叠一层玻璃会在深色背景上过亮；用随背景变化的填充色。
+        .background(.fill.tertiary, in: .rect(cornerRadius: 12))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(store.snapshot.roomName(of: r.device.id) ?? r.device.name)\(r.control.title)")
         .accessibilityValue(isAvailable ? r.control.text(for: store.values[r.control.id]) : "不可用")
@@ -166,7 +165,8 @@ struct MenuPanel: View {
             .clipped().opacity(expanded == d.id ? 1 : 0)
         }
         .padding(8)
-        .background(expanded == d.id ? AnyShapeStyle(.quinary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 8))
+        // 用同一种颜色只改透明度：在两种不同的样式之间切换无法插值，收起的第一帧会闪白。
+        .background(Color.primary.opacity(expanded == d.id ? 0.05 : 0), in: .rect(cornerRadius: 12))
         .contextMenu {
             Button("上移") { move(d, by: -1) }.disabled(store.favorites.first == d.id)
             Button("下移") { move(d, by: 1) }.disabled(store.favorites.last == d.id)
@@ -191,17 +191,20 @@ struct MenuPanel: View {
         let scenes = store.snapshot.scenes.filter { $0.homeId == store.currentHome?.id }
         if !scenes.isEmpty || !store.presets.isEmpty {
             Divider().padding(.vertical, 6)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 130))], spacing: 8) {
-                ForEach(store.presets.prefix(6)) { p in
-                    Button { store.run(p) } label: {
-                        Label(p.name, systemImage: symbolName(category: p.category, isOn: true)).lineLimit(1).frame(maxWidth: .infinity)
+            GlassEffectContainer(spacing: 8) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130))], spacing: 8) {
+                    ForEach(store.presets.prefix(6)) { p in
+                        Button { store.run(p) } label: {
+                            Label(p.name, systemImage: symbolName(category: p.category, isOn: true)).lineLimit(1).frame(maxWidth: .infinity)
+                        }
+                        .disabled(store.runningPreset != nil)
                     }
-                    .disabled(store.runningPreset != nil)
+                    ForEach(scenes.prefix(6)) { s in
+                        Button { store.run(s) } label: { Label(s.name, systemImage: "sparkles").lineLimit(1).frame(maxWidth: .infinity) }
+                            .disabled(store.runningScene != nil)
+                    }
                 }
-                ForEach(scenes.prefix(6)) { s in
-                    Button { store.run(s) } label: { Label(s.name, systemImage: "sparkles").lineLimit(1).frame(maxWidth: .infinity) }
-                        .disabled(store.runningScene != nil)
-                }
+                .buttonStyle(.glass)
             }
             ForEach(store.presets.prefix(6).map { ($0.id.uuidString, $0.name) } + scenes.prefix(6).map { ($0.id, $0.name) }, id: \.0) { id, name in
                 if let e = store.errors[id] {
