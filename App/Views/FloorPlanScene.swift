@@ -77,8 +77,8 @@ struct FloorPlanBounds: Equatable {
     /// 墙角在地面和墙顶的位置。
     let corners: [SIMD3<Double>]
 
-    init(_ floor: FloorPlan.Floor, height: Double) {
-        let points = floor.rooms.flatMap(\.outline)
+    init(_ floor: FloorPlan.Floor, partitions: [FloorPlan.Partition] = [], height: Double) {
+        let points = floor.rooms.flatMap(\.outline) + partitions.flatMap { [$0.from, $0.to] }
         let x = (points.map(\.x).min()! + points.map(\.x).max()!) / 2, z = (points.map(\.z).min()! + points.map(\.z).max()!) / 2
         center = [x, height / 2, -z]
         var seen = Set<[Int]>()
@@ -153,12 +153,14 @@ final class FloorPlanScene {
     private var curtains: [String: [(node: SCNNode, side: Double, width: Double)]] = [:]
     /// 开灯房间的暖色墙面，首次开灯时生成。
     private var litWalls: [String: SCNNode] = [:]
+    /// 独立墙段的墙面和边线材质，以及两侧的房间或已关联的区域。
+    private var partitions: [(face: SCNMaterial, edge: SCNMaterial, areas: Set<String>)] = []
     private var selection: SCNNode?
     private var selectedRoom: String?
 
     let palette: FloorPlanPalette
 
-    init(floor: FloorPlan.Floor, zones: [FloorPlan.Zone] = [], height: Double, palette: FloorPlanPalette = .night) {
+    init(floor: FloorPlan.Floor, zones: [FloorPlan.Zone] = [], partitions: [FloorPlan.Partition] = [], height: Double, palette: FloorPlanPalette = .night) {
         self.palette = palette
         self.floor = floor
         self.zones = zones.sorted { $0.width * $0.depth > $1.width * $1.depth }
@@ -187,6 +189,7 @@ final class FloorPlanScene {
         for item in floor.furniture { addFurniture(item) }
         for device in floor.devices { addDevice(device) }
         addWalls()
+        for w in partitions { addPartition(w) }
     }
 
     func update(_ look: FloorPlanLook) {
@@ -212,6 +215,11 @@ final class FloorPlanScene {
             let isLit = look.lit.contains(room.id)
             if isLit, litWalls[room.id] == nil { litWalls[room.id] = outline(room, face: palette.litWall, edge: palette.litEdge) }
             litWalls[room.id]?.isHidden = !isLit
+        }
+        for w in partitions {
+            let isLit = !w.areas.isDisjoint(with: look.lit)
+            w.face.diffuse.contents = isLit ? palette.litWall : palette.wall
+            w.edge.diffuse.contents = isLit ? palette.litEdge : palette.edge
         }
         if selectedRoom != look.selectedRoom {
             selection?.removeFromParentNode()
@@ -320,6 +328,25 @@ final class FloorPlanScene {
             bar(root, a, b, y: top, 0.025, frame, order: 11)
             for p in [a, b] { column(root, p, 0, top, 0.025, frame, order: 11) }
         }
+    }
+
+    /// 不围成房间的墙段，与房间的墙同高同色。
+    private func addPartition(_ w: FloorPlan.Partition) {
+        let dx = w.to.x - w.from.x, dz = w.to.z - w.from.z, l = w.length
+        let face = flat(palette.wall, alpha: abs(dx) > abs(dz) ? palette.wallAlpha.0 : palette.wallAlpha.1)
+        let line = flat(palette.edge), root = scene.rootNode
+        let plane = SCNPlane(width: l, height: height)
+        plane.firstMaterial = face
+        add(plane, to: root, w.from, w.to, y: height / 2, order: 10)
+        bar(root, w.from, w.to, y: height, 0.05, line, order: 12)
+        for p in [w.from, w.to] { column(root, p, 0, height, 0.025, flat(palette.edge, alpha: 0.45), order: 11) }
+        // 墙段两侧稍远处各取一点，看它挨着哪些房间或已关联的区域。
+        let linked = zones.filter { $0.roomId != nil }
+        let areas = [0.1, -0.1].compactMap { d -> String? in
+            let p = FloorPlan.Point(x: w.center.x - dz / l * d, z: w.center.z + dx / l * d)
+            return linked.zone(at: p)?.id ?? floor.rooms.first { $0.contains(p) }?.id
+        }
+        partitions.append((face, line, Set(areas)))
     }
 
     /// 窗框与竖向分格，宽窗分成多扇。
@@ -726,6 +753,7 @@ final class FloorPlanScene {
 struct FloorPlanSceneView: NSViewRepresentable {
     let floor: FloorPlan.Floor
     let zones: [FloorPlan.Zone]
+    let partitions: [FloorPlan.Partition]
     let height: Double
     let camera: FloorPlanCamera
     let bounds: FloorPlanBounds
@@ -734,7 +762,7 @@ struct FloorPlanSceneView: NSViewRepresentable {
     let isDay: Bool
 
     @MainActor final class Coordinator {
-        struct Key: Equatable { let floor: FloorPlan.Floor, zones: [FloorPlan.Zone], height: Double, isDay: Bool }
+        struct Key: Equatable { let floor: FloorPlan.Floor, zones: [FloorPlan.Zone], partitions: [FloorPlan.Partition], height: Double, isDay: Bool }
         var key: Key?, look: FloorPlanLook?, plan: FloorPlanScene?
     }
 
@@ -750,9 +778,9 @@ struct FloorPlanSceneView: NSViewRepresentable {
 
     func updateNSView(_ view: SCNView, context: Context) {
         let c = context.coordinator
-        let key = Coordinator.Key(floor: floor, zones: zones, height: height, isDay: isDay)
+        let key = Coordinator.Key(floor: floor, zones: zones, partitions: partitions, height: height, isDay: isDay)
         if c.key != key {
-            let plan = FloorPlanScene(floor: floor, zones: zones, height: height, palette: isDay ? .day : .night)
+            let plan = FloorPlanScene(floor: floor, zones: zones, partitions: partitions, height: height, palette: isDay ? .day : .night)
             view.scene = plan.scene
             view.pointOfView = plan.cameraNode
             c.key = key; c.plan = plan; c.look = nil

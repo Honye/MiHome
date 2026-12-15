@@ -20,6 +20,7 @@ struct FloorPlanSection: View {
         let floor = plan.floors.first { $0.id == floorId } ?? plan.floors[0]
         let rooms = Dictionary(floor.rooms.map { ($0.id, store.room(for: $0, in: home)) }) { a, _ in a }
         let zones = store.zones(of: home).filter { $0.floorId == floor.id }
+        let partitions = store.partitions(of: home).filter { $0.floorId == floor.id }
         let zoneRooms = Dictionary(zones.map { ($0.id, store.room(for: $0, in: home)) }) { a, _ in a }
         // 房间和区域的编号互不重复，合在一起按编号查。
         let areas = rooms.merging(zoneRooms) { a, _ in a }
@@ -46,7 +47,7 @@ struct FloorPlanSection: View {
             // 和米家一样按时间切换白天、夜晚两种配色，每分钟检查一次。
             TimelineView(.everyMinute) { context in
                 let isDay = FloorPlanPalette.isDay(context.date)
-                FloorPlanCanvas(floor: floor, zones: zones, height: plan.wallHeight, names: areas.compactMapValues { $0?.name },
+                FloorPlanCanvas(floor: floor, zones: zones, partitions: partitions, height: plan.wallHeight, names: areas.compactMapValues { $0?.name },
                                 look: look(lit: lit, placed: placed), placed: placed, isDay: isDay,
                                 selected: $roomId, selectedDevice: $selected, camera: $camera)
                     .background((isDay ? FloorPlanPalette.day : .night).background)
@@ -63,7 +64,7 @@ struct FloorPlanSection: View {
             }
         }
         .sheet(isPresented: $editing) {
-            FloorPlanEditor(home: home, plan: plan, zones: store.zones(of: home), floorId: floor.id)
+            FloorPlanEditor(home: home, plan: plan, zones: store.zones(of: home), partitions: store.partitions(of: home), floorId: floor.id)
         }
         .confirmationDialog("恢复备份？", isPresented: Binding { restoring != nil } set: { if !$0 { restoring = nil } },
                             presenting: restoring) { backup in
@@ -150,6 +151,7 @@ private struct FloorPlanCanvas: View {
     @Environment(HomeStore.self) private var store
     let floor: FloorPlan.Floor
     let zones: [FloorPlan.Zone]
+    let partitions: [FloorPlan.Partition]
     let height: Double
     let names: [String: String]
     let look: FloorPlanLook
@@ -162,11 +164,11 @@ private struct FloorPlanCanvas: View {
     @State private var zoomStart: Double?
 
     var body: some View {
-        let bounds = FloorPlanBounds(floor, height: height)
+        let bounds = FloorPlanBounds(floor, partitions: partitions, height: height)
         GeometryReader { geometry in
             let size = geometry.size
             ZStack {
-                FloorPlanSceneView(floor: floor, zones: zones, height: height, camera: camera, bounds: bounds, size: size, look: look, isDay: isDay)
+                FloorPlanSceneView(floor: floor, zones: zones, partitions: partitions, height: height, camera: camera, bounds: bounds, size: size, look: look, isDay: isDay)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 Color.clear.contentShape(.rect)

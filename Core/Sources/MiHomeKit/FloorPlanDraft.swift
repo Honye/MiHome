@@ -7,7 +7,12 @@ public struct FloorPlanDraft: Hashable, Sendable {
     /// 各楼层的无墙区域，只存本机，不在 raw 中。
     public private(set) var zones: [FloorPlan.Zone]
 
-    public init(_ plan: FloorPlan, zones: [FloorPlan.Zone] = []) { raw = plan.raw; self.zones = zones }
+    /// 各楼层的独立墙段，同样只存本机。
+    public private(set) var partitions: [FloorPlan.Partition]
+
+    public init(_ plan: FloorPlan, zones: [FloorPlan.Zone] = [], partitions: [FloorPlan.Partition] = []) {
+        raw = plan.raw; self.zones = zones; self.partitions = partitions
+    }
 
     /// 当前内容；改到没有可显示的房间时为 nil。
     public var plan: FloorPlan? { FloorPlan(raw) }
@@ -400,18 +405,119 @@ public struct FloorPlanDraft: Hashable, Sendable {
     private func walls(near p: FloorPlan.Point, _ floorId: String) -> (x: Double?, z: Double?) {
         let reach = 0.15
         var x: Double?, z: Double?
-        for (a, b) in plan?.floors.first(where: { $0.id == floorId })?.wallSegments ?? [] where segmentDistance(p, a, b) <= reach {
+        for (a, b) in segments(on: floorId) where segmentDistance(p, a, b) <= reach {
             if abs(a.x - b.x) < 0.01, abs(a.x - p.x) < abs((x ?? .infinity) - p.x) { x = Self.round(a.x) }
             if abs(a.z - b.z) < 0.01, abs(a.z - p.z) < abs((z ?? .infinity) - p.z) { z = Self.round(a.z) }
         }
         return (x, z)
     }
 
+    /// 一层中房间的墙和独立墙段。excluded 为正在修改的墙段，不吸附到它自己。
+    private func segments(on floorId: String, excluding excluded: String? = nil) -> [(from: FloorPlan.Point, to: FloorPlan.Point)] {
+        (plan?.floors.first { $0.id == floorId }?.wallSegments ?? [])
+            + partitions.filter { $0.floorId == floorId && $0.id != excluded }.map { ($0.from, $0.to) }
+    }
+
+    // MARK: 独立墙段
+
+    /// 端点吸附到墙和墙角的距离。
+    private static let reach = 0.15
+
+    /// 由拖动的起点和终点添加一段墙。太短，或整段与房间的墙重合时不添加，返回 false。
+    @discardableResult
+    public mutating func addPartition(id: String, from a: FloorPlan.Point, to b: FloorPlan.Point, floor floorId: String) -> Bool {
+        let walls = segments(on: floorId), start = Self.snappedEnd(a, other: nil, walls)
+        guard let new = FloorPlan.Partition(id: id, floorId: floorId, from: start, to: Self.snappedEnd(b, other: start, walls)),
+              !liesOnRoomWall(new) else { return false }
+        partitions.append(new)
+        return true
+    }
+
+    /// 平移墙段，长度和方向不变。任一端靠近墙角或墙时按它对齐，否则对齐到 5 厘米。
+    public mutating func movePartition(_ id: String, by dx: Double, _ dz: Double) {
+        guard let i = partitions.firstIndex(where: { $0.id == id }) else { return }
+        let old = partitions[i], walls = segments(on: old.floorId, excluding: id)
+        let moved = FloorPlan.Partition.End.allCases.map { FloorPlan.Point(x: old.point($0).x + dx, z: old.point($0).z + dz) }
+        // 两端中取离吸附点最近的；墙角优先于墙面。
+        func nearest(_ snap: (FloorPlan.Point) -> FloorPlan.Point?) -> (FloorPlan.Point, FloorPlan.Point)? {
+            moved.compactMap { p in snap(p).map { (p, $0) } }.min { $0.0.distance(to: $0.1) < $1.0.distance(to: $1.1) }
+        }
+        let (p, q) = nearest { Self.corner(near: $0, walls) } ?? nearest { Self.wallPoint(near: $0, walls) } ?? (moved[0], Self.grid(moved[0]))
+        func shifted(_ o: FloorPlan.Point) -> FloorPlan.Point {
+            .init(x: Self.round(o.x + dx + q.x - p.x), z: Self.round(o.z + dz + q.z - p.z))
+        }
+        var new = old
+        (new.from, new.to) = (shifted(old.from), shifted(old.to))
+        if !liesOnRoomWall(new) { partitions[i] = new }
+    }
+
+    /// 拖动墙段的一端，另一端不动。会变得太短，或整段与房间的墙重合时不改。
+    public mutating func resizePartition(_ id: String, _ end: FloorPlan.Partition.End, to p: FloorPlan.Point) {
+        guard let i = partitions.firstIndex(where: { $0.id == id }) else { return }
+        let old = partitions[i], fixed = old.point(end == .from ? .to : .from)
+        let q = Self.snappedEnd(p, other: fixed, segments(on: old.floorId, excluding: id))
+        guard let new = FloorPlan.Partition(id: id, floorId: old.floorId, from: end == .from ? q : fixed, to: end == .from ? fixed : q),
+              !liesOnRoomWall(new) else { return }
+        partitions[i] = new
+    }
+
+    public mutating func deletePartition(_ id: String) { partitions.removeAll { $0.id == id } }
+
+    /// 端点的位置：先吸附到墙角和墙段的端点；与另一端接近水平或竖直时拉直；再吸附到墙；最后对齐到 5 厘米。
+    private static func snappedEnd(_ p: FloorPlan.Point, other: FloorPlan.Point?, _ walls: [(from: FloorPlan.Point, to: FloorPlan.Point)]) -> FloorPlan.Point {
+        if let corner = corner(near: p, walls) { return corner }
+        if let other {
+            let dx = abs(p.x - other.x), dz = abs(p.z - other.z)
+            if min(dx, dz) <= reach, dx != dz {
+                let alongX = dx > dz
+                let line = alongX ? FloorPlan.Point(x: p.x, z: other.z) : .init(x: other.x, z: p.z)
+                // 沿这条直线找附近与墙的交点。
+                let crossing = walls.compactMap { crossing($0, with: other, alongX: alongX) }
+                    .filter { $0.distance(to: line) <= reach }.min { $0.distance(to: line) < $1.distance(to: line) }
+                if let crossing { return crossing }
+                let g = grid(p)
+                return alongX ? .init(x: g.x, z: other.z) : .init(x: other.x, z: g.z)
+            }
+        }
+        return wallPoint(near: p, walls) ?? grid(p)
+    }
+
+    private static func corner(near p: FloorPlan.Point, _ walls: [(from: FloorPlan.Point, to: FloorPlan.Point)]) -> FloorPlan.Point? {
+        walls.flatMap { [$0.from, $0.to] }.filter { $0.distance(to: p) <= reach }.min { $0.distance(to: p) < $1.distance(to: p) }.map(rounded)
+    }
+
+    private static func wallPoint(near p: FloorPlan.Point, _ walls: [(from: FloorPlan.Point, to: FloorPlan.Point)]) -> FloorPlan.Point? {
+        walls.map { nearestPoint(to: p, $0.from, $0.to) }.filter { $0.distance(to: p) <= reach }
+            .min { $0.distance(to: p) < $1.distance(to: p) }.map(rounded)
+    }
+
+    /// 墙与经过 o 的水平线或竖直线的交点；平行时为 nil。
+    private static func crossing(_ wall: (from: FloorPlan.Point, to: FloorPlan.Point), with o: FloorPlan.Point, alongX: Bool) -> FloorPlan.Point? {
+        let (a, b) = wall, across = alongX ? b.z - a.z : b.x - a.x
+        guard abs(across) > 0.001 else { return nil }
+        let t = (alongX ? o.z - a.z : o.x - a.x) / across
+        guard t >= -0.001, t <= 1.001 else { return nil }
+        return alongX ? .init(x: round(a.x + (b.x - a.x) * t), z: o.z) : .init(x: o.x, z: round(a.z + (b.z - a.z) * t))
+    }
+
+    private static func rounded(_ p: FloorPlan.Point) -> FloorPlan.Point { .init(x: round(p.x), z: round(p.z)) }
+
+    /// 整段都落在房间的墙上，3D 中会与原来的墙叠在一起。墙在交接处断开，所以逐点检查而不是只比较一段。
+    private func liesOnRoomWall(_ w: FloorPlan.Partition) -> Bool {
+        guard let walls = plan?.floors.first(where: { $0.id == w.floorId })?.wallSegments else { return false }
+        let steps = max(2, Int((w.length / 0.1).rounded(.up)))
+        return (0...steps).allSatisfy { i in
+            let t = Double(i) / Double(steps)
+            let p = FloorPlan.Point(x: w.from.x + (w.to.x - w.from.x) * t, z: w.from.z + (w.to.z - w.from.z) * t)
+            return walls.contains { segmentDistance(p, $0.from, $0.to) < 0.02 }
+        }
+    }
+
     // MARK: 镜像
 
     public enum MirrorAxis: Sendable { case x, z }
 
-    /// 镜像翻转一层：沿 axis 方向以 center 为中线对调，房间、门窗、家具、设备、灯位和区域一起翻转。
+    /// 镜像翻转一层：沿 axis 方向以 center 为中线对调，房间、门窗、家具、设备、灯位、区域和独立墙段一起翻转。
     public mutating func mirrorFloor(_ floorId: String, axis: MirrorAxis, around center: Double) {
         guard floorIndex(floorId) != nil else { return }
         for i in zones.indices where zones[i].floorId == floorId {
@@ -420,6 +526,12 @@ public struct FloorPlanDraft: Hashable, Sendable {
             case .x: (zones[i].minX, zones[i].maxX) = (Self.round(2 * center - z.maxX), Self.round(2 * center - z.minX))
             case .z: (zones[i].minZ, zones[i].maxZ) = (Self.round(2 * center - z.maxZ), Self.round(2 * center - z.minZ))
             }
+        }
+        for i in partitions.indices where partitions[i].floorId == floorId {
+            func flip(_ p: FloorPlan.Point) -> FloorPlan.Point {
+                Self.rounded(axis == .x ? .init(x: 2 * center - p.x, z: p.z) : .init(x: p.x, z: 2 * center - p.z))
+            }
+            (partitions[i].from, partitions[i].to) = (flip(partitions[i].from), flip(partitions[i].to))
         }
         let key = axis == .x ? "x" : "z"
         func flip(_ v: JSONValue) -> JSONValue {

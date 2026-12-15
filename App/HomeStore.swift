@@ -68,6 +68,11 @@ final class HomeStore {
         .flatMap { try? JSONDecoder().decode([String: [FloorPlan.Zone]].self, from: $0) } ?? [:] {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(zones), forKey: "floorPlanZones") }
     }
+    /// 各家庭户型中不围成房间的墙段，与区域一样只存在本机。
+    private(set) var partitions: [String: [FloorPlan.Partition]] = UserDefaults.standard.data(forKey: "floorPlanPartitions")
+        .flatMap { try? JSONDecoder().decode([String: [FloorPlan.Partition]].self, from: $0) } ?? [:] {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(partitions), forKey: "floorPlanPartitions") }
+    }
     @ObservationIgnored private var floorPlanFetchedAt: [String: Date] = [:]
 
     private var loop: Task<Void, Never>?
@@ -318,6 +323,8 @@ final class HomeStore {
 
     func zones(of home: Home) -> [FloorPlan.Zone] { zones[home.id] ?? [] }
     func setZones(_ list: [FloorPlan.Zone], of home: Home) { zones[home.id] = list.isEmpty ? nil : list }
+    func partitions(of home: Home) -> [FloorPlan.Partition] { partitions[home.id] ?? [] }
+    func setPartitions(_ list: [FloorPlan.Partition], of home: Home) { partitions[home.id] = list.isEmpty ? nil : list }
     func room(for zone: FloorPlan.Zone, in home: Home) -> Room? { home.rooms.first { $0.id == zone.roomId } }
     /// 传入 nil 表示不关联。
     func link(_ zone: FloorPlan.Zone, to room: Room?, in home: Home) {

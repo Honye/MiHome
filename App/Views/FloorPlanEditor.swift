@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 平面编辑时选中的对象。设备按摆放位置成组，选中时记组里的第一台。
 enum PlanSelection: Hashable {
-    case room(String), furniture(String), device(String), opening(String), zone(String)
+    case room(String), furniture(String), device(String), opening(String), zone(String), partition(String)
 }
 
 /// 一次编辑：开始时的户型、当前编辑稿和撤销记录。
@@ -13,14 +13,16 @@ struct PlanEditing {
     private(set) var undo: [FloorPlanDraft] = [], redo: [FloorPlanDraft] = []
 
     private let baseZones: [FloorPlan.Zone]
+    private let basePartitions: [FloorPlan.Partition]
 
-    init(_ plan: FloorPlan, zones: [FloorPlan.Zone]) {
-        base = plan; baseZones = zones; draft = FloorPlanDraft(plan, zones: zones)
+    init(_ plan: FloorPlan, zones: [FloorPlan.Zone], partitions: [FloorPlan.Partition]) {
+        base = plan; baseZones = zones; basePartitions = partitions
+        draft = FloorPlanDraft(plan, zones: zones, partitions: partitions)
     }
 
-    /// 需要写入米家云的改动，不含只存本机的区域。
+    /// 需要写入米家云的改动，不含只存本机的区域和独立墙段。
     var planChanged: Bool { !draft.raw.isEquivalent(to: base.raw) }
-    var hasChanges: Bool { planChanged || draft.zones != baseZones }
+    var hasChanges: Bool { planChanged || draft.zones != baseZones || draft.partitions != basePartitions }
     var plan: FloorPlan { draft.plan ?? base }
 
     /// 修改编辑稿并记入撤销。
@@ -55,6 +57,8 @@ struct PlanEditing {
 struct FloorPlanEditor: View {
     enum Tab: Hashable { case rooms, devices }
     enum Shelf: Hashable { case furniture, devices }
+    /// 点一下后在平面图上拖动画出的组件。
+    enum DrawTool: Hashable { case zone, wall }
 
     @Environment(HomeStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -77,17 +81,17 @@ struct FloorPlanEditor: View {
     /// 镜像翻转过的次数，只用来播放翻转的过渡；户型本身的翻转记在编辑稿里。
     @State private var flips = 0.0
     @State private var zoomStart: Double?
-    /// 正在框选区域：在平面图上拖动画出矩形。
-    @State private var isDrawingZone = false
+    /// 正在画区域或墙，在平面图上拖动画出。
+    @State private var drawing: DrawTool?
     @State private var saving = false
     @State private var confirmingSave = false
     @State private var confirmingExit = false
     @State private var conflict = false
     @State private var failure: String?
 
-    init(home: Home, plan: FloorPlan, zones: [FloorPlan.Zone], floorId: String) {
+    init(home: Home, plan: FloorPlan, zones: [FloorPlan.Zone], partitions: [FloorPlan.Partition], floorId: String) {
         self.home = home
-        _editing = State(initialValue: PlanEditing(plan, zones: zones))
+        _editing = State(initialValue: PlanEditing(plan, zones: zones, partitions: partitions))
         _floorId = State(initialValue: floorId)
     }
 
@@ -102,6 +106,8 @@ struct FloorPlanEditor: View {
         case wall(room: String, FloorPlan.Point, FloorPlan.Point)
         /// 框选新区域、移动区域、拖动区域的一条边。
         case drawZone(String), zone(String), zoneEdge(String, FloorPlan.Zone.Edge)
+        /// 画新的墙段、移动墙段、拖动墙段的一端。
+        case drawPartition(String), partition(String), partitionEnd(String, FloorPlan.Partition.End, from: FloorPlan.Point)
         /// 按下后还没有移动，松开时算作点按。
         case pending(Hit)
     }
@@ -112,6 +118,7 @@ struct FloorPlanEditor: View {
         case wall(room: String, FloorPlan.Point, FloorPlan.Point)
         case openingEnd(String, fixed: FloorPlan.Point)
         case zoneEdge(String, FloorPlan.Zone.Edge)
+        case partitionEnd(String, FloorPlan.Partition.End)
     }
 
     var body: some View {
@@ -137,11 +144,11 @@ struct FloorPlanEditor: View {
         .environment(\.colorScheme, .light)
         .onDeleteCommand { delete(selection) }
         .onAppear { focusRoom = focusRoom ?? floorRooms.first?.id }
-        .onChange(of: tab) { selection = nil; isDrawingZone = false }
-        .confirmationDialog(editing.planChanged ? "把户型保存到米家云？" : "保存区域？", isPresented: $confirmingSave) {
+        .onChange(of: tab) { selection = nil; drawing = nil }
+        .confirmationDialog(editing.planChanged ? "把户型保存到米家云？" : "保存区域和墙？", isPresented: $confirmingSave) {
             Button("保存") { save(overwrite: false) }
         } message: {
-            Text(!editing.planChanged ? "区域只保存在这台 Mac，不会写入米家云，米家 App 中看不到。" : "米家 App 中的户型也会随之改变。保存前会在本机备份云端当前的户型，可在户型旁的“恢复备份”中恢复。")
+            Text(!editing.planChanged ? "区域和单独画的墙只保存在这台 Mac，不会写入米家云，米家 App 中看不到。" : "米家 App 中的户型也会随之改变。保存前会在本机备份云端当前的户型，可在户型旁的“恢复备份”中恢复。")
         }
         .confirmationDialog("退出编辑？", isPresented: $confirmingExit) {
             Button("放弃修改", role: .destructive) { dismiss() }
@@ -168,9 +175,9 @@ struct FloorPlanEditor: View {
     private func planArea(_ floor: FloorPlan.Floor, _ layout: PlanLayout) -> some View {
         let pins = devicePins(floor), zones = zones(on: floor)
         return ZStack(alignment: .topLeading) {
-            PlanDrawing(floor: floor, zones: zones, layout: layout, tab: tab, selection: selection, focusRoom: focusRoom, showsHandles: !isDragging)
+            PlanDrawing(floor: floor, zones: zones, partitions: partitions(on: floor), layout: layout, tab: tab, selection: selection, focusRoom: focusRoom, showsHandles: !isDragging)
                 .contentShape(.rect)
-                .pointerStyle(isDrawingZone ? .rectSelection : nil)
+                .pointerStyle(drawing != nil ? .rectSelection : nil)
                 .gesture(drag(floor, pins, layout))
                 .simultaneousGesture(MagnifyGesture().onChanged { g in
                     let start = zoomStart ?? zoom
@@ -200,6 +207,10 @@ struct FloorPlanEditor: View {
 
     private func zones(on floor: FloorPlan.Floor) -> [FloorPlan.Zone] {
         (preview ?? editing.draft).zones.filter { $0.floorId == floor.id }
+    }
+
+    private func partitions(on floor: FloorPlan.Floor) -> [FloorPlan.Partition] {
+        (preview ?? editing.draft).partitions.filter { $0.floorId == floor.id }
     }
 
     /// “设备”中这个点所属的地方：已关联的区域优先，其次是房间。
@@ -302,10 +313,17 @@ struct FloorPlanEditor: View {
                     paletteItem("空房间", payload: "room") { RoomIcon() }
                     paletteItem("门", payload: "door") { OpeningIcon(isDoor: true) }
                     paletteItem("窗", payload: "window") { OpeningIcon(isDoor: false) }
-                    zoneButton(floor)
+                    drawButton("墙", .wall, payload: "wall", help: "在平面图上画一段不围成房间的墙", floor) {
+                        Capsule().fill(PlanDrawing.wall).frame(width: 50, height: 5).rotationEffect(.degrees(-35))
+                    }
+                    drawButton("区域", .zone, payload: "zone", help: "在平面图上框选没有墙的区域", floor) {
+                        RoundedRectangle(cornerRadius: 3).fill(PlanDrawing.zoneFill)
+                            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(PlanDrawing.zoneEdge, style: .init(lineWidth: 2, dash: [5, 3])))
+                            .frame(width: 44, height: 44)
+                    }
                 }
                 .padding(.horizontal, 10)
-                Text(isDrawingZone ? "在平面图上拖动，框出区域。按 Esc 取消。" : "区域没有墙，用来划分开放空间。点“区域”后在平面图上框选，只保存在这台 Mac。")
+                Text(drawingHint)
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 20)
             case .devices:
                 deviceShelf(floor)
@@ -317,24 +335,32 @@ struct FloorPlanEditor: View {
         .background(.white, in: .rect(cornerRadius: 20))
     }
 
-    /// 与其他组件不同，区域不是拖进来的，点一下后在平面图上框选。
-    private func zoneButton(_ floor: FloorPlan.Floor) -> some View {
-        Button { isDrawingZone.toggle(); selection = nil } label: {
+    private var drawingHint: String {
+        switch drawing {
+        case .zone: "在平面图上拖动，框出区域。按 Esc 取消。"
+        case .wall: "在平面图上拖动，画出一段墙。按 Esc 取消。"
+        case nil: "“墙”用来画隔断等不围成房间的墙，“区域”用来划分没有墙的空间。点一下后在平面图上拖动画出，只保存在这台 Mac。"
+        }
+    }
+
+    /// 与其他组件不同，墙和区域不是拖进来的，点一下后在平面图上画。
+    private func drawButton(_ name: String, _ tool: DrawTool, payload: String, help: String, _ floor: FloorPlan.Floor,
+                            @ViewBuilder icon: () -> some View) -> some View {
+        let isActive = drawing == tool
+        return Button { drawing = isActive ? nil : tool; selection = nil } label: {
             VStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 3).fill(PlanDrawing.zoneFill)
-                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(PlanDrawing.zoneEdge, style: .init(lineWidth: 2, dash: [5, 3])))
-                    .frame(width: 44, height: 44).frame(width: 70, height: 62)
-                Text("区域").font(.callout)
+                icon().frame(width: 70, height: 62)
+                Text(name).font(.callout)
             }
             .frame(maxWidth: .infinity)
-            .background { if isDrawingZone { RoundedRectangle(cornerRadius: 10).fill(PlanDrawing.accent.opacity(0.12)).padding(.vertical, -6) } }
+            .background { if isActive { RoundedRectangle(cornerRadius: 10).fill(PlanDrawing.accent.opacity(0.12)).padding(.vertical, -6) } }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .keyboardShortcut(isDrawingZone ? KeyboardShortcut.cancelAction : nil)
-        .help("在平面图上框选没有墙的区域")
-        .accessibilityAddTraits(isDrawingZone ? .isSelected : [])
-        .accessibilityAction(named: "添加到平面图") { _ = add("zone", at: nil, floor) }
+        .keyboardShortcut(isActive ? KeyboardShortcut.cancelAction : nil)
+        .help(help)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityAction(named: "添加到平面图") { _ = add(payload, at: nil, floor) }
     }
 
     @ViewBuilder private func deviceShelf(_ floor: FloorPlan.Floor) -> some View {
@@ -556,13 +582,13 @@ struct FloorPlanEditor: View {
             }
         case .opening(let id):
             if let o = floor.openings.first(where: { $0.id == id }), let ends = layout.openingEnds(o, floor) {
-                // 删除按钮放在门窗朝房间内的一侧。
-                let sa = layout.screen(ends.0), sb = layout.screen(ends.1), c = layout.screen(o.center)
-                let l = max(1, sa.distance(to: sb)), nx = -(sb.y - sa.y) / l, ny = (sb.x - sa.x) / l
-                let inside = floor.rooms.contains { $0.contains(layout.plan(CGPoint(x: c.x + nx * 40, y: c.y + ny * 40))) }
-                let s: CGFloat = inside ? 46 : -46
                 DeleteButton(label: o.isDoor ? "删除门" : "删除窗") { delete(selection) }
-                    .position(x: c.x + nx * s, y: c.y + ny * s)
+                    .position(beside(ends.0, ends.1, floor, layout))
+            }
+        case .partition(let id):
+            if let w = partitions(on: floor).first(where: { $0.id == id }) {
+                DeleteButton(label: "删除墙") { delete(selection) }
+                    .position(beside(w.from, w.to, floor, layout))
             }
         case .furniture(let id):
             if let f = floor.furniture.first(where: { $0.id == id }) {
@@ -611,12 +637,24 @@ struct FloorPlanEditor: View {
         }
     }
 
+    /// 门窗或墙段中点旁边放删除按钮的位置，优先朝房间内的一侧。
+    private func beside(_ a: FloorPlan.Point, _ b: FloorPlan.Point, _ floor: FloorPlan.Floor, _ layout: PlanLayout) -> CGPoint {
+        let sa = layout.screen(a), sb = layout.screen(b), c = layout.edgeHandle((a, b))
+        let l = max(1, sa.distance(to: sb)), nx = -(sb.y - sa.y) / l, ny = (sb.x - sa.x) / l
+        let inside = floor.rooms.contains { $0.contains(layout.plan(CGPoint(x: c.x + nx * 40, y: c.y + ny * 40))) }
+        let s: CGFloat = inside ? 46 : -46
+        return CGPoint(x: c.x + nx * s, y: c.y + ny * s)
+    }
+
     // MARK: 拖动
 
     private func drag(_ floor: FloorPlan.Floor, _ pins: [Pin], _ layout: PlanLayout) -> some Gesture {
         DragGesture(minimumDistance: 0).onChanged { g in
             let p = layout.plan(g.location), start = layout.plan(g.startLocation)
-            if action == nil, isDrawingZone { action = .drawZone(UUID().uuidString.lowercased()) }
+            if action == nil, let drawing {
+                let id = UUID().uuidString.lowercased()
+                action = drawing == .zone ? .drawZone(id) : .drawPartition(id)
+            }
             if action == nil { action = .pending(hitTest(g.startLocation, floor, pins, layout)) }
             if case .pending(let hit) = action, hypot(g.translation.width, g.translation.height) > 3 {
                 action = begin(hit, floor, pins)
@@ -636,6 +674,9 @@ struct FloorPlanEditor: View {
             case .drawZone(let id): next.addZone(id: id, from: start, to: p, floor: floor.id)
             case .zone(let id): next.moveZone(id, by: p.x - start.x, p.z - start.z)
             case .zoneEdge(let id, let edge): next.resizeZone(id, edge, to: p)
+            case .drawPartition(let id): next.addPartition(id: id, from: start, to: p, floor: floor.id)
+            case .partition(let id): next.movePartition(id, by: p.x - start.x, p.z - start.z)
+            case .partitionEnd(let id, let end, let from): next.resizePartition(id, end, to: from.offset(by: start, p))
             case .wall(let room, let a, let b):
                 // 只沿墙的法线方向移动，对齐到 5 厘米。
                 let l = a.distance(to: b), nx = -(b.z - a.z) / l, nz = (b.x - a.x) / l
@@ -651,10 +692,14 @@ struct FloorPlanEditor: View {
                 if case .item(let s) = hit { focus(on: s, floor) }
             }
             if let preview { editing.commit(preview) }
-            // 框得太小时没有加上，留在框选状态。
+            // 画得太小时没有加上，留在绘制状态。
             if case .drawZone(let id) = action, editing.draft.zones.contains(where: { $0.id == id }) {
                 selection = .zone(id)
-                isDrawingZone = false
+                drawing = nil
+            }
+            if case .drawPartition(let id) = action, editing.draft.partitions.contains(where: { $0.id == id }) {
+                selection = .partition(id)
+                drawing = nil
             }
             preview = nil
             action = nil
@@ -668,7 +713,7 @@ struct FloorPlanEditor: View {
             if tab == .devices { focusRoom = id; selection = nil } else { selection = .room(id) }
         case .item(.zone(let id)) where tab == .devices: focusRoom = id; selection = nil
         case .item(let s): selection = s
-        case .wall, .openingEnd, .zoneEdge: break
+        case .wall, .openingEnd, .zoneEdge, .partitionEnd: break
         }
     }
 
@@ -690,6 +735,8 @@ struct FloorPlanEditor: View {
         case .wall(let room, let a, let b): return .wall(room: room, a, b)
         case .openingEnd(let id, let fixed): return .openingEnd(id, fixed: fixed)
         case .zoneEdge(let id, let edge): return .zoneEdge(id, edge)
+        case .partitionEnd(let id, let end):
+            if let w = partitions(on: floor).first(where: { $0.id == id }) { return .partitionEnd(id, end, from: w.point(end)) }
         case .item(let s):
             switch s {
             case .furniture(let id):
@@ -703,6 +750,7 @@ struct FloorPlanEditor: View {
             case .zone(let id):
                 // 选中后才能移动，否则拖动的是画面。
                 if tab == .rooms, selection == s { return .zone(id) }
+            case .partition(let id): selection = s; return .partition(id)
             case .room: break
             }
         default: break
@@ -710,7 +758,7 @@ struct FloorPlanEditor: View {
         return .pan(start: pan)
     }
 
-    /// 按下的位置落在什么上。“房间”中依次是选中对象的拖动柄、门窗、区域、房间；“设备”中依次是设备、家具、已关联的区域、房间。
+    /// 按下的位置落在什么上。“房间”中依次是选中对象的拖动柄、门窗、独立墙段、区域、房间；“设备”中依次是设备、家具、已关联的区域、房间。
     private func hitTest(_ s: CGPoint, _ floor: FloorPlan.Floor, _ pins: [Pin], _ layout: PlanLayout) -> Hit {
         let p = layout.plan(s)
         let zones = zones(on: floor).filter { tab == .rooms || $0.roomId != nil }
@@ -732,10 +780,17 @@ struct FloorPlanEditor: View {
                let i = zone.area.edges.firstIndex(where: { layout.edgeHandle($0).distance(to: s) < 16 }) {
                 return .zoneEdge(id, FloorPlan.Zone.Edge.allCases[i])
             }
+            if case .partition(let id) = selection, let w = partitions(on: floor).first(where: { $0.id == id }),
+               let end = FloorPlan.Partition.End.allCases.first(where: { layout.partitionHandle(w, $0).distance(to: s) < 14 }) {
+                return .partitionEnd(id, end)
+            }
             if let o = floor.openings.first(where: { o in
                 layout.openingEnds(o, floor).map { segmentDistance(s, layout.screen($0.0), layout.screen($0.1)) < 9 } ?? false
             }) {
                 return .item(.opening(o.id))
+            }
+            if let w = partitions(on: floor).first(where: { segmentDistance(s, layout.screen($0.from), layout.screen($0.to)) < 9 }) {
+                return .item(.partition(w.id))
             }
             return room
         case .devices:
@@ -772,6 +827,9 @@ struct FloorPlanEditor: View {
             case "zone":
                 let id = UUID().uuidString.lowercased()
                 if draft.addZone(id: id, from: .init(x: spot.x - 1, z: spot.z - 1), to: .init(x: spot.x + 1, z: spot.z + 1), floor: floor.id) { added = .zone(id) }
+            case "wall":
+                let id = UUID().uuidString.lowercased()
+                if draft.addPartition(id: id, from: .init(x: spot.x - 1, z: spot.z), to: .init(x: spot.x + 1, z: spot.z), floor: floor.id) { added = .partition(id) }
             case "door", "window": added = draft.addOpening(isDoor: payload == "door", at: spot, floor: floor.id).map(PlanSelection.opening)
             case let p where p.hasPrefix("furniture:"):
                 let type = String(p.dropFirst("furniture:".count))
@@ -810,6 +868,7 @@ struct FloorPlanEditor: View {
         case .room(let id) where tab == .rooms: editing.change { $0.deleteRoom(id) }
         case .device(let did): editing.change { $0.removeDevice(did) }
         case .zone(let id): editing.change { $0.deleteZone(id) }
+        case .partition(let id): editing.change { $0.deletePartition(id) }
         default: return
         }
         self.selection = nil
@@ -820,11 +879,12 @@ struct FloorPlanEditor: View {
         Task {
             defer { saving = false }
             do {
-                // 区域只存本机；户型没有改动时不写米家云。
+                // 区域和独立墙段只存本机；户型没有改动时不写米家云。
                 if editing.planChanged {
                     try await store.saveFloorPlan(editing.draft.raw, base: editing.base, of: home, overwrite: overwrite)
                 }
                 store.setZones(editing.draft.zones, of: home)
+                store.setPartitions(editing.draft.partitions, of: home)
                 dismiss()
             } catch HomeStore.FloorPlanSaveError.changedElsewhere {
                 conflict = true
@@ -982,12 +1042,17 @@ struct PlanLayout {
         let a = screen(other), b = screen(end), l = max(1, a.distance(to: b))
         return CGPoint(x: b.x + (b.x - a.x) / l * 12, y: b.y + (b.y - a.y) / l * 12)
     }
+
+    func partitionHandle(_ w: FloorPlan.Partition, _ end: FloorPlan.Partition.End) -> CGPoint {
+        endHandle(w.point(end), from: w.point(end == .from ? .to : .from))
+    }
 }
 
-/// 平面图：网格、房间、区域、墙、门窗、家具俯视图，以及选中对象的轮廓和拖动柄。
+/// 平面图：网格、房间、区域、墙和独立墙段、门窗、家具俯视图，以及选中对象的轮廓和拖动柄。
 private struct PlanDrawing: View {
     let floor: FloorPlan.Floor
     let zones: [FloorPlan.Zone]
+    let partitions: [FloorPlan.Partition]
     let layout: PlanLayout
     let tab: FloorPlanEditor.Tab
     let selection: PlanSelection?
@@ -1024,6 +1089,7 @@ private struct PlanDrawing: View {
             for d in floor.devices where d.type == "airer" { drawAirer(d, &context) }
             var walls = Path()
             for (a, b) in floor.wallSegments { walls.move(to: layout.screen(a)); walls.addLine(to: layout.screen(b)) }
+            for w in partitions { walls.move(to: layout.screen(w.from)); walls.addLine(to: layout.screen(w.to)) }
             context.stroke(walls, with: .color(Self.wall), style: .init(lineWidth: max(3, 0.09 * s), lineCap: .square))
             // 门为深一些的实心条，窗为白色描边条。
             for o in floor.openings {
@@ -1047,6 +1113,19 @@ private struct PlanDrawing: View {
                 if tab == .rooms, showsHandles { edgeArrows(&context, room) }
             }
             if tab == .rooms, showsHandles, let zone = zones.first(where: { selection == .zone($0.id) }) { edgeArrows(&context, zone.area) }
+            if let w = partitions.first(where: { selection == .partition($0.id) }) {
+                var path = Path(); path.move(to: layout.screen(w.from)); path.addLine(to: layout.screen(w.to))
+                context.stroke(path, with: .color(Self.accent), style: .init(lineWidth: max(3, 0.09 * s), lineCap: .square))
+                // 两端可以往任意方向拖，用圆点而不是箭头。
+                if showsHandles {
+                    for end in FloorPlan.Partition.End.allCases {
+                        let c = layout.partitionHandle(w, end)
+                        let dot = Path(ellipseIn: CGRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12))
+                        context.fill(dot, with: .color(Self.accent))
+                        context.stroke(dot, with: .color(.white), lineWidth: 2)
+                    }
+                }
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("户型平面图")

@@ -50,6 +50,31 @@ public struct FloorPlan: Codable, Hashable, Sendable {
         public func contains(_ p: Point) -> Bool { p.x >= minX && p.x <= maxX && p.z >= minZ && p.z <= maxZ }
     }
 
+    /// 不围成房间的一段直墙，如隔断、玄关墙。多段首尾相接可以拼成折线。
+    /// 米家的户型没有这种墙，与区域一样只保存在本机；上面不能放门窗，也不计入 Floor.wallSegments。
+    public struct Partition: Codable, Hashable, Sendable, Identifiable {
+        public enum End: Hashable, Sendable, CaseIterable { case from, to }
+
+        public static let minimumLength = 0.3
+
+        public let id: String
+        public let floorId: String
+        public internal(set) var from, to: Point
+
+        /// 太短时返回 nil。
+        public init?(id: String, floorId: String, from: Point, to: Point) {
+            guard from.distance(to: to) > Self.minimumLength - 1e-6 else { return nil }
+            self.id = id
+            self.floorId = floorId
+            self.from = from
+            self.to = to
+        }
+
+        public var length: Double { from.distance(to: to) }
+        public var center: Point { .init(x: (from.x + to.x) / 2, z: (from.z + to.z) / 2) }
+        public func point(_ end: End) -> Point { end == .from ? from : to }
+    }
+
     public struct Opening: Codable, Hashable, Sendable, Identifiable {
         public let id: String
         /// 门窗所在墙两侧的房间。
@@ -274,10 +299,15 @@ extension Sequence where Element == FloorPlan.Zone {
     }
 }
 
-func segmentDistance(_ p: FloorPlan.Point, _ a: FloorPlan.Point, _ b: FloorPlan.Point) -> Double {
+/// 线段 ab 上离 p 最近的点。
+func nearestPoint(to p: FloorPlan.Point, _ a: FloorPlan.Point, _ b: FloorPlan.Point) -> FloorPlan.Point {
     let dx = b.x - a.x, dz = b.z - a.z, l = dx * dx + dz * dz
     let t = l == 0 ? 0 : max(0, min(1, ((p.x - a.x) * dx + (p.z - a.z) * dz) / l))
-    return p.distance(to: FloorPlan.Point(x: a.x + t * dx, z: a.z + t * dz))
+    return FloorPlan.Point(x: a.x + t * dx, z: a.z + t * dz)
+}
+
+func segmentDistance(_ p: FloorPlan.Point, _ a: FloorPlan.Point, _ b: FloorPlan.Point) -> Double {
+    p.distance(to: nearestPoint(to: p, a, b))
 }
 
 /// 墙面上的一块竖直矩形。

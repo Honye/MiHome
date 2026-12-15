@@ -633,6 +633,59 @@ private func samplePlan() throws -> FloorPlan {
     })
 }
 
+@Test func floorPlanDraftEditsPartitions() throws {
+    let plan = try samplePlan(), floor = plan.floors[0]
+    var draft = FloorPlanDraft(plan)
+    func p(_ x: Double, _ z: Double) -> FloorPlan.Point { .init(x: x, z: z) }
+    func ends(_ id: String = "a") -> [FloorPlan.Point] { draft.partitions.first { $0.id == id }.map { [$0.from, $0.to] } ?? [] }
+
+    // 太短，或整段落在房间的墙上（包括跨过墙的交接处）时不添加。
+    let tiny = draft.addPartition(id: "tiny", from: p(1, 1), to: p(1.2, 1), floor: floor.id)
+    let onWall = draft.addPartition(id: "dup", from: p(4, 0.5), to: p(4.05, 3.5), floor: floor.id)
+    #expect(!tiny && !onWall && draft.partitions.isEmpty)
+
+    // 起点贴到 x = 0 的墙上，终点拉直并对齐到 5 厘米。
+    let added = draft.addPartition(id: "a", from: p(0.1, 3), to: p(2.02, 3.08), floor: floor.id)
+    #expect(added && ends() == [p(0, 3), p(2, 3)])
+    // 接着上一段的端点画，拼成折线。
+    draft.addPartition(id: "b", from: p(2.06, 2.95), to: p(2.97, 1.48), floor: floor.id)
+    #expect(ends("b") == [p(2, 3), p(2.95, 1.5)])
+    draft.deletePartition("b")
+
+    // 拖端点：靠近墙角时贴上去；太短时不变；拉直后停在墙上。
+    draft.resizePartition("a", .to, to: p(3.95, 3.9))
+    #expect(ends() == [p(0, 3), p(4, 4)])
+    draft.resizePartition("a", .to, to: p(0.2, 3))
+    #expect(ends() == [p(0, 3), p(4, 4)])
+    draft.resizePartition("a", .to, to: p(3.93, 3.1))
+    #expect(ends() == [p(0, 3), p(4, 3)])
+    draft.resizePartition("a", .to, to: p(2, 3))
+
+    // 平移时长度不变，端点对齐到墙；移到与墙重合处时不动。
+    draft.movePartition("a", by: 1.92, -0.98)
+    #expect(ends() == [p(2, 2), p(4, 2)])
+    draft.movePartition("a", by: 0, 2)
+    #expect(ends() == [p(2, 2), p(4, 2)])
+    draft.movePartition("a", by: -1.02, 0.52)
+    #expect(ends() == [p(1, 2.5), p(3, 2.5)])
+
+    // 区域的边可以贴到墙段上。
+    draft.addZone(id: "z", from: p(1.5, 1), to: p(2.5, 2.42), floor: floor.id)
+    #expect(draft.zones[0].maxZ == 2.5)
+
+    // 不进入米家的数据，也不参与门窗的吸附。
+    #expect(draft.raw == plan.raw && draft.plan == plan && draft != FloorPlanDraft(plan))
+    #expect(draft.plan?.floors[0].wallSegments.count == floor.wallSegments.count)
+    #expect(try JSONDecoder().decode([FloorPlan.Partition].self, from: JSONEncoder().encode(draft.partitions)) == draft.partitions)
+
+    draft.mirrorFloor(floor.id, axis: .x, around: 3)
+    #expect(ends() == [p(5, 2.5), p(3, 2.5)])
+    draft.mirrorFloor(floor.id, axis: .z, around: 2)
+    #expect(ends() == [p(5, 1.5), p(3, 1.5)])
+    draft.deletePartition("a")
+    #expect(draft.partitions.isEmpty)
+}
+
 @Test func floorPlanDraftMovesWholeWalls() throws {
     var draft = FloorPlanDraft(try samplePlan())
     // 客厅的左墙向左移 1 米。
