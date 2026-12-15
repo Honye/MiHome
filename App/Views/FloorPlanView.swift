@@ -19,7 +19,11 @@ struct FloorPlanSection: View {
     var body: some View {
         let floor = plan.floors.first { $0.id == floorId } ?? plan.floors[0]
         let rooms = Dictionary(floor.rooms.map { ($0.id, store.room(for: $0, in: home)) }) { a, _ in a }
-        let lit = Set(floor.rooms.filter { r in rooms[r.id]?.map { isLit($0) } ?? false }.map(\.id))
+        let zones = store.zones(of: home).filter { $0.floorId == floor.id }
+        let zoneRooms = Dictionary(zones.map { ($0.id, store.room(for: $0, in: home)) }) { a, _ in a }
+        // 房间和区域的编号互不重复，合在一起按编号查。
+        let areas = rooms.merging(zoneRooms) { a, _ in a }
+        let lit = Set(areas.filter { $0.value.map(isLit) ?? false }.keys)
         let placed = floor.devices.compactMap { p in store.snapshot.devices.first { $0.id == p.did }.map { (p, $0) } }
         let unlinked = floor.rooms.count { rooms[$0.id]?.map { _ in false } ?? true }
         VStack(alignment: .leading, spacing: 12) {
@@ -42,7 +46,7 @@ struct FloorPlanSection: View {
             // 和米家一样按时间切换白天、夜晚两种配色，每分钟检查一次。
             TimelineView(.everyMinute) { context in
                 let isDay = FloorPlanPalette.isDay(context.date)
-                FloorPlanCanvas(floor: floor, height: plan.wallHeight, names: rooms.compactMapValues { $0?.name },
+                FloorPlanCanvas(floor: floor, zones: zones, height: plan.wallHeight, names: areas.compactMapValues { $0?.name },
                                 look: look(lit: lit, placed: placed), placed: placed, isDay: isDay,
                                 selected: $roomId, selectedDevice: $selected, camera: $camera)
                     .background((isDay ? FloorPlanPalette.day : .night).background)
@@ -52,10 +56,14 @@ struct FloorPlanSection: View {
             .clipShape(.rect(cornerRadius: 12))
             // 画布背景始终偏深，叠加的图标用深色外观。
             .environment(\.colorScheme, .dark)
-            if let room = floor.rooms.first(where: { $0.id == roomId }) { details(room, rooms[room.id] ?? nil) }
+            if let zone = zones.first(where: { $0.id == roomId }) {
+                details(areas[zone.id] ?? nil, unlinked: "未关联的区域") { store.link(zone, to: $0, in: home) }
+            } else if let room = floor.rooms.first(where: { $0.id == roomId }) {
+                details(areas[room.id] ?? nil, unlinked: "未关联的房间") { store.link(room, to: $0, in: home) }
+            }
         }
         .sheet(isPresented: $editing) {
-            FloorPlanEditor(home: home, plan: plan, floorId: floor.id)
+            FloorPlanEditor(home: home, plan: plan, zones: store.zones(of: home), floorId: floor.id)
         }
         .confirmationDialog("恢复备份？", isPresented: Binding { restoring != nil } set: { if !$0 { restoring = nil } },
                             presenting: restoring) { backup in
@@ -109,14 +117,15 @@ struct FloorPlanSection: View {
 
     private func isLit(_ room: Room) -> Bool { store.lights(in: store.devices(in: room)).contains { store.isOn($0) == true } }
 
-    @ViewBuilder private func details(_ planRoom: FloorPlan.Room, _ room: Room?) -> some View {
+    /// 选中的房间或区域对应的米家房间及其中的设备。
+    @ViewBuilder private func details(_ room: Room?, unlinked: String, link: @escaping (Room?) -> Void) -> some View {
         let devices = room.map(store.devices(in:)) ?? []
         HStack(alignment: .firstTextBaseline) {
-            Text(room?.name ?? "未关联的房间").font(.headline)
+            Text(room?.name ?? unlinked).font(.headline)
             if room != nil { Text(devices.isEmpty ? "没有设备" : "\(devices.count) 台设备").foregroundStyle(.secondary) }
             Spacer()
             Picker("对应的米家房间", selection: Binding { room?.id } set: { id in
-                store.link(planRoom, to: home.rooms.first { $0.id == id }, in: home)
+                link(home.rooms.first { $0.id == id })
             }) {
                 Text("不关联").tag(String?.none)
                 Divider()
@@ -136,10 +145,11 @@ struct FloorPlanSection: View {
     }
 }
 
-/// 3D 画面与叠加的设备图标；点按地面选择房间。拖动旋转，双指开合缩放。
+/// 3D 画面与叠加的设备图标；点按地面选择房间或区域。拖动旋转，双指开合缩放。
 private struct FloorPlanCanvas: View {
     @Environment(HomeStore.self) private var store
     let floor: FloorPlan.Floor
+    let zones: [FloorPlan.Zone]
     let height: Double
     let names: [String: String]
     let look: FloorPlanLook
@@ -156,13 +166,13 @@ private struct FloorPlanCanvas: View {
         GeometryReader { geometry in
             let size = geometry.size
             ZStack {
-                FloorPlanSceneView(floor: floor, height: height, camera: camera, bounds: bounds, size: size, look: look, isDay: isDay)
+                FloorPlanSceneView(floor: floor, zones: zones, height: height, camera: camera, bounds: bounds, size: size, look: look, isDay: isDay)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 Color.clear.contentShape(.rect)
                     .onTapGesture { location in
                         let p = camera.ground(at: location, bounds, size)
-                        toggle(p.flatMap { p in floor.rooms.first { $0.contains(p) }?.id })
+                        toggle(p.flatMap { p in zones.zone(at: p)?.id ?? floor.rooms.first { $0.contains(p) }?.id })
                     }
                     .gesture(drag)
                     .simultaneousGesture(magnify)
@@ -179,16 +189,19 @@ private struct FloorPlanCanvas: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("3D 户型")
         // 画面上不显示房间名称，旁白仍可逐个选择房间。
-        .accessibilityChildren { ForEach(floor.rooms) { label($0) } }
+        .accessibilityChildren {
+            ForEach(floor.rooms) { label($0.id, unlinked: "未关联的房间") }
+            ForEach(zones) { label($0.id, unlinked: "未关联的区域") }
+        }
     }
 
     private func toggle(_ id: String?) { selected = selected == id ? nil : id }
 
-    private func label(_ room: FloorPlan.Room) -> some View {
-        let name = names[room.id], isLit = look.lit.contains(room.id)
-        return Button(name ?? "未关联的房间") { toggle(room.id) }
+    private func label(_ id: String, unlinked: String) -> some View {
+        let name = names[id], isLit = look.lit.contains(id)
+        return Button(name ?? unlinked) { toggle(id) }
             .accessibilityValue(name == nil ? "" : isLit ? "有灯亮着" : "没有灯亮着")
-            .accessibilityAddTraits(selected == room.id ? .isSelected : [])
+            .accessibilityAddTraits(selected == id ? .isSelected : [])
     }
 
     private func badge(_ d: Device) -> some View {

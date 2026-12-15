@@ -15,6 +15,41 @@ public struct FloorPlan: Codable, Hashable, Sendable {
         public let outline: [Point]
     }
 
+    /// 框选出的矩形区域，用来表示没有墙的空间，如客厅里的餐厅。
+    /// 米家的户型没有区域，只由本应用保存在本机，不写入米家云。
+    public struct Zone: Codable, Hashable, Sendable, Identifiable {
+        /// 四条边，顺序与 area.edges 一致。
+        public enum Edge: Hashable, Sendable, CaseIterable { case minZ, maxX, maxZ, minX }
+
+        /// 最短的边长。
+        public static let minimumSide = 0.3
+
+        public let id: String
+        public let floorId: String
+        /// 关联的米家房间。
+        public var roomId: String?
+        public internal(set) var minX, maxX, minZ, maxZ: Double
+
+        /// 由对角的两点生成，任一边太短时返回 nil。
+        public init?(id: String, floorId: String, from a: Point, to b: Point) {
+            guard abs(a.x - b.x) > Self.minimumSide - 1e-6, abs(a.z - b.z) > Self.minimumSide - 1e-6 else { return nil }
+            self.id = id
+            self.floorId = floorId
+            (minX, maxX, minZ, maxZ) = (min(a.x, b.x), max(a.x, b.x), min(a.z, b.z), max(a.z, b.z))
+        }
+
+        public var width: Double { maxX - minX }
+        public var depth: Double { maxZ - minZ }
+        public var center: Point { .init(x: (minX + maxX) / 2, z: (minZ + maxZ) / 2) }
+
+        /// 当作房间使用，以便共用轮廓和边的计算。
+        public var area: Room {
+            Room(id: id, name: "", outline: [.init(x: minX, z: minZ), .init(x: maxX, z: minZ), .init(x: maxX, z: maxZ), .init(x: minX, z: maxZ)])
+        }
+
+        public func contains(_ p: Point) -> Bool { p.x >= minX && p.x <= maxX && p.z >= minZ && p.z <= maxZ }
+    }
+
     public struct Opening: Codable, Hashable, Sendable, Identifiable {
         public let id: String
         /// 门窗所在墙两侧的房间。
@@ -132,6 +167,15 @@ public struct FloorPlan: Codable, Hashable, Sendable {
 
     public func encode(to encoder: Encoder) throws { try raw.encode(to: encoder) }
 
+    /// 保存后从云端读回的户型是否与提交的一致。
+    /// 不比较灯位 lights：房间有变化时，米家服务器会按新的房间重新计算。
+    public func matches(submitted: JSONValue) -> Bool {
+        guard case .object(var saved) = raw, case .object(var sent) = submitted else { return false }
+        saved["lights"] = nil
+        sent["lights"] = nil
+        return JSONValue.object(saved).isEquivalent(to: .object(sent))
+    }
+
     /// 户型房间对应的米家房间。手动选择优先，空字符串表示明确不关联；其次按 ID，再按唯一的同名房间。
     public static func linkedRoomId(for room: Room, in home: Home, chosen: String?) -> String? {
         if chosen == "" { return nil }
@@ -220,6 +264,13 @@ extension FloorPlan.Room {
         var d = Double.infinity, b = outline[outline.count - 1]
         for a in outline { d = min(d, segmentDistance(p, a, b)); b = a }
         return d
+    }
+}
+
+extension Sequence where Element == FloorPlan.Zone {
+    /// 这个点所在的区域，重叠时取面积最小的。
+    public func zone(at p: FloorPlan.Point) -> FloorPlan.Zone? {
+        filter { $0.contains(p) }.min { $0.width * $0.depth < $1.width * $1.depth }
     }
 }
 

@@ -511,6 +511,18 @@ private func samplePlan() throws -> FloorPlan {
     #expect(!JSONValue.object(["x": 1]).isEquivalent(to: ["x": 1, "y": 2]))
 }
 
+@Test func floorPlanSaveCheckIgnoresServerComputedLights() throws {
+    let plan = try samplePlan()
+    var submitted = FloorPlanDraft(plan)
+    submitted.deleteRoom("uuid")
+    guard case .object(var saved) = submitted.raw else { Issue.record("户型应为对象"); return }
+    // 服务器按新的房间重新计算了灯位。
+    saved["lights"] = []
+    #expect(try #require(FloorPlan(.object(saved))).matches(submitted: submitted.raw))
+    // 其他内容不同仍算没有保存。
+    #expect(!plan.matches(submitted: submitted.raw))
+}
+
 @Test func floorPlanDraftAddsLinksAndDeletesRooms() throws {
     var draft = FloorPlanDraft(try samplePlan())
     let id = draft.addRoom(at: .init(x: 7.5, z: 1), width: 3, depth: 2, floor: "f")
@@ -532,6 +544,93 @@ private func samplePlan() throws -> FloorPlan {
     draft.deleteRoom("uuid")
     floor = try #require(draft.plan?.floors[0])
     #expect(!floor.rooms.contains { $0.id == "uuid" } && floor.openings.map(\.id) == ["1", "2"])
+}
+
+@Test func floorPlanDraftMirrorsFloor() throws {
+    func area(_ r: FloorPlan.Room) -> Double { r.edges.reduce(0) { $0 + $1.0.x * $1.1.z - $1.1.x * $1.0.z } }
+    func turn(_ a: Double) -> Double { (a.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360) }
+    var start = FloorPlanDraft(try samplePlan())
+    let sofa = start.addFurniture(type: "four-seat-sofa-left", name: "四座沙发", at: .init(x: 2, z: 2), rotation: 30, floor: start.plan!.floors[0].id)
+    let before = try #require(start.plan?.floors[0])
+    for axis in [FloorPlanDraft.MirrorAxis.x, .z] {
+        func flip(_ p: FloorPlan.Point) -> FloorPlan.Point { axis == .x ? .init(x: 6 - p.x, z: p.z) : .init(x: p.x, z: 6 - p.z) }
+        var draft = start
+        draft.mirrorFloor(before.id, axis: axis, around: 3)
+        let after = try #require(draft.plan?.floors[0])
+        for (a, b) in zip(before.rooms, after.rooms) {
+            #expect(b.outline == a.outline.reversed().map(flip))
+            #expect(abs(area(a) - area(b)) < 1e-6)
+        }
+        // 门窗仍在墙上，家具和设备的正面跟着翻转，仍在原来的房间里。
+        #expect(after.openings.map(\.center) == before.openings.map { flip($0.center) })
+        #expect(after.openings.allSatisfy { after.wallSegment(at: $0.center) != nil })
+        for (a, b) in zip(before.furniture, after.furniture) {
+            #expect(b.center == flip(a.center) && b.rotation == turn(axis == .x ? -a.rotation : 180 - a.rotation) && b.roomId == a.roomId)
+            let front = FloorPlan.place(.init(x: 0, z: 1), at: a.center, rotation: a.rotation)
+            #expect(FloorPlan.place(.init(x: 0, z: 1), at: b.center, rotation: b.rotation).distance(to: flip(front)) < 1e-6)
+        }
+        #expect(after.devices.map(\.center) == before.devices.map { flip($0.center) })
+        #expect(after.devices.map(\.elevation) == before.devices.map(\.elevation))
+        #expect(after.furniture.first { $0.id == sofa }?.type == "four-seat-sofa-right")
+
+        draft.mirrorFloor(before.id, axis: axis, around: 3)
+        #expect(draft.plan?.floors[0].furniture == before.furniture && draft.plan?.floors[0].openings == before.openings)
+        #expect(draft.plan?.floors[0].rooms == before.rooms)
+    }
+    // 其他楼层不受影响。
+    guard case .object(var raw) = start.raw, case .array(var floors) = raw["floors"] ?? .null, case .object(var upper) = floors[0] else {
+        Issue.record("户型应为对象"); return
+    }
+    upper["id"] = "g"
+    floors.append(.object(upper))
+    raw["floors"] = .array(floors)
+    var both = FloorPlanDraft(try #require(FloorPlan(.object(raw))))
+    both.mirrorFloor("g", axis: .x, around: 3)
+    let result = try #require(both.plan?.floors)
+    #expect(result[0] == before && result[1].rooms != before.rooms)
+}
+
+@Test func floorPlanDraftEditsZones() throws {
+    let plan = try samplePlan(), floor = plan.floors[0]
+    var draft = FloorPlanDraft(plan)
+    func box() -> [Double] { draft.zones.first.map { [$0.minX, $0.maxX, $0.minZ, $0.maxZ] } ?? [] }
+
+    // 往任意方向拖都可以；离墙近的边贴到墙上（x = 0），其余对齐到 5 厘米。
+    let tiny = draft.addZone(id: "tiny", from: .init(x: 1, z: 1), to: .init(x: 1.2, z: 3), floor: floor.id)
+    let added = draft.addZone(id: "z", from: .init(x: 2.02, z: 3.01), to: .init(x: 0.12, z: 1.03), floor: floor.id)
+    #expect(!tiny && added)
+    #expect(box() == [0, 2, 1.05, 3])
+
+    // 右边贴到 x = 4 的墙上，大小不变。
+    draft.moveZone("z", by: 1.9, -0.5)
+    #expect(box() == [2, 4, 0.55, 2.5])
+    draft.resizeZone("z", .maxZ, to: .init(x: 3, z: 3.31))
+    #expect(box() == [2, 4, 0.55, 3.3])
+    // 拖过对边时停在最短边长。
+    draft.resizeZone("z", .minX, to: .init(x: 9, z: 2))
+    #expect(box() == [3.7, 4, 0.55, 3.3])
+
+    draft.linkZone("z", to: "101")
+    #expect(try JSONDecoder().decode([FloorPlan.Zone].self, from: JSONEncoder().encode(draft.zones)) == draft.zones)
+    // 区域不进入米家的数据，也不产生墙。
+    #expect(draft.raw == plan.raw && draft.plan == plan && draft != FloorPlanDraft(plan))
+
+    draft.mirrorFloor(floor.id, axis: .x, around: 3)
+    #expect(box() == [2, 2.3, 0.55, 3.3] && draft.zones[0].roomId == "101")
+    draft.mirrorFloor(floor.id, axis: .z, around: 2)
+    #expect(box() == [2, 2.3, 0.7, 3.45])
+
+    // 重叠时取小的。
+    draft.addZone(id: "big", from: .init(x: 1, z: 0.5), to: .init(x: 3, z: 3.5), floor: floor.id)
+    #expect(draft.zones.zone(at: .init(x: 2.1, z: 1))?.id == "z" && draft.zones.zone(at: .init(x: 1.5, z: 1))?.id == "big")
+    draft.deleteZone("z")
+    #expect(draft.zones.map(\.id) == ["big"] && draft.zones.zone(at: .init(x: 5, z: 5)) == nil)
+    #expect(zip(draft.zones[0].area.edges, FloorPlan.Zone.Edge.allCases).allSatisfy { e, edge in
+        switch edge {
+        case .minX, .maxX: e.0.x == e.1.x
+        case .minZ, .maxZ: e.0.z == e.1.z
+        }
+    })
 }
 
 @Test func floorPlanDraftMovesWholeWalls() throws {

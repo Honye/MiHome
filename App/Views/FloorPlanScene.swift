@@ -95,7 +95,9 @@ struct FloorPlanLook: Equatable {
         /// 窗帘打开的比例，0 为完全关闭；未知时为 nil。
         var openness: Double?
     }
+    /// 有灯亮着的房间和区域。
     var lit: Set<String> = []
+    /// 选中的房间或区域。
     var selectedRoom: String?
     var devices: [String: Device] = [:]
 }
@@ -140,7 +142,10 @@ final class FloorPlanScene {
     let scene = SCNScene()
     let cameraNode = SCNNode()
     private let floor: FloorPlan.Floor
+    /// 无墙区域，大的在前。
+    private let zones: [FloorPlan.Zone]
     private let height: Double
+    private var zonePatches: [String: (node: SCNNode, material: SCNMaterial)] = [:]
     private var floors: [String: SCNMaterial] = [:]
     /// 每件家具的材质及其平时与开灯时的颜色，按所在房间分组。
     private var furniture: [String: [(material: SCNMaterial, normal: NSColor, lit: NSColor)]] = [:]
@@ -153,9 +158,10 @@ final class FloorPlanScene {
 
     let palette: FloorPlanPalette
 
-    init(floor: FloorPlan.Floor, height: Double, palette: FloorPlanPalette = .night) {
+    init(floor: FloorPlan.Floor, zones: [FloorPlan.Zone] = [], height: Double, palette: FloorPlanPalette = .night) {
         self.palette = palette
         self.floor = floor
+        self.zones = zones.sorted { $0.width * $0.depth > $1.width * $1.depth }
         self.height = height
         cameraNode.camera = SCNCamera()
         cameraNode.camera?.fieldOfView = FloorPlanCamera.fieldOfView
@@ -177,6 +183,7 @@ final class FloorPlanScene {
         }
 
         for room in floor.rooms { addFloor(room) }
+        for (i, zone) in self.zones.enumerated() { addZone(zone, order: i) }
         for item in floor.furniture { addFurniture(item) }
         for device in floor.devices { addDevice(device) }
         addWalls()
@@ -189,6 +196,15 @@ final class FloorPlanScene {
             let base = look.lit.contains(id) ? palette.litFloor : palette.floor
             material.diffuse.contents = id == look.selectedRoom ? base.blended(withFraction: 0.3, of: accent) ?? base : base
         }
+        for zone in zones {
+            guard let patch = zonePatches[zone.id] else { continue }
+            let isSelected = look.selectedRoom == zone.id
+            // 没有关联米家房间时跟随所在房间的地面，只在选中时盖上色块。
+            let source = zone.roomId != nil ? zone.id : floor.rooms.first { $0.contains(zone.center) }?.id ?? ""
+            let base = look.lit.contains(source) ? palette.litFloor : palette.floor
+            patch.material.diffuse.contents = isSelected ? base.blended(withFraction: 0.3, of: accent) ?? base : base
+            patch.node.isHidden = zone.roomId == nil && !isSelected
+        }
         for (room, items) in furniture {
             for i in items { i.material.diffuse.contents = look.lit.contains(room) ? i.lit : i.normal }
         }
@@ -199,7 +215,10 @@ final class FloorPlanScene {
         }
         if selectedRoom != look.selectedRoom {
             selection?.removeFromParentNode()
-            selection = look.selectedRoom.flatMap { id in floor.rooms.first { $0.id == id } }.map { outline($0, face: nil, edge: accent, lift: 0.02) }
+            selection = look.selectedRoom.flatMap { id in
+                if let zone = zones.first(where: { $0.id == id }) { return border(zone, flat(accent), y: 0.05, thickness: 0.06) }
+                return floor.rooms.first { $0.id == id }.map { outline($0, face: nil, edge: accent, lift: 0.02) }
+            }
             selectedRoom = look.selectedRoom
         }
         for (did, material) in deviceMaterials {
@@ -252,6 +271,27 @@ final class FloorPlanScene {
         node.eulerAngles.x = -.pi / 2
         node.position.y = -depth / 2
         scene.rootNode.addChildNode(node)
+    }
+
+    /// 区域只在地面上铺一块颜色、描一圈细线，没有墙。重叠的区域依次抬高一点，避免闪烁。
+    private func addZone(_ zone: FloorPlan.Zone, order: Int) {
+        let plane = SCNPlane(width: zone.width, height: zone.depth)
+        let material = flat(palette.floor)
+        plane.firstMaterial = material
+        let node = SCNNode(geometry: plane)
+        node.eulerAngles.x = -.pi / 2
+        node.position = SCNVector3(zone.center.x, 0.01 + Double(order) * 0.003, -zone.center.z)
+        scene.rootNode.addChildNode(node)
+        zonePatches[zone.id] = (node, material)
+        _ = border(zone, flat(palette.edge, alpha: 0.6), y: 0.03, thickness: 0.03)
+    }
+
+    /// 贴着地面的一圈边线。
+    private func border(_ zone: FloorPlan.Zone, _ material: SCNMaterial, y: Double, thickness: Double) -> SCNNode {
+        let group = SCNNode()
+        scene.rootNode.addChildNode(group)
+        for (a, b) in zone.area.edges { bar(group, a, b, y: y, thickness, material, order: 5) }
+        return group
     }
 
     private func addWalls() {
@@ -429,7 +469,9 @@ final class FloorPlanScene {
         n.position.z = -0.015
         placed.addChildNode(n)
         let body = shaded(palette.furniture), soft = shaded(palette.cushion), screen = shaded(palette.screen)
-        let room = f.roomId.flatMap { id in floor.rooms.contains { $0.id == id } ? id : nil }
+        // 已关联的区域有自己的灯光，其中的家具跟着它变色。
+        let room = zones.filter { $0.roomId != nil }.zone(at: f.center)?.id
+            ?? f.roomId.flatMap { id in floor.rooms.contains { $0.id == id } ? id : nil }
             ?? floor.rooms.first { $0.contains(f.center) }?.id ?? ""
         furniture[room, default: []] += [(body, palette.furniture, palette.litFurniture), (soft, palette.cushion, palette.litCushion)]
         let tall = min(1.9, height * 0.95)
@@ -683,6 +725,7 @@ final class FloorPlanScene {
 
 struct FloorPlanSceneView: NSViewRepresentable {
     let floor: FloorPlan.Floor
+    let zones: [FloorPlan.Zone]
     let height: Double
     let camera: FloorPlanCamera
     let bounds: FloorPlanBounds
@@ -691,7 +734,7 @@ struct FloorPlanSceneView: NSViewRepresentable {
     let isDay: Bool
 
     @MainActor final class Coordinator {
-        struct Key: Equatable { let floor: FloorPlan.Floor, height: Double, isDay: Bool }
+        struct Key: Equatable { let floor: FloorPlan.Floor, zones: [FloorPlan.Zone], height: Double, isDay: Bool }
         var key: Key?, look: FloorPlanLook?, plan: FloorPlanScene?
     }
 
@@ -707,9 +750,9 @@ struct FloorPlanSceneView: NSViewRepresentable {
 
     func updateNSView(_ view: SCNView, context: Context) {
         let c = context.coordinator
-        let key = Coordinator.Key(floor: floor, height: height, isDay: isDay)
+        let key = Coordinator.Key(floor: floor, zones: zones, height: height, isDay: isDay)
         if c.key != key {
-            let plan = FloorPlanScene(floor: floor, height: height, palette: isDay ? .day : .night)
+            let plan = FloorPlanScene(floor: floor, zones: zones, height: height, palette: isDay ? .day : .night)
             view.scene = plan.scene
             view.pointOfView = plan.cameraNode
             c.key = key; c.plan = plan; c.look = nil

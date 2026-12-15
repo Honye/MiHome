@@ -63,6 +63,11 @@ final class HomeStore {
     private(set) var roomLinks: [String: String] = UserDefaults.standard.dictionary(forKey: "roomLinks") as? [String: String] ?? [:] {
         didSet { UserDefaults.standard.set(roomLinks, forKey: "roomLinks") }
     }
+    /// 各家庭户型中的无墙区域，键为家庭 ID。米家没有区域，只存在本机；重新读取不到，退出登录后也保留。
+    private(set) var zones: [String: [FloorPlan.Zone]] = UserDefaults.standard.data(forKey: "floorPlanZones")
+        .flatMap { try? JSONDecoder().decode([String: [FloorPlan.Zone]].self, from: $0) } ?? [:] {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(zones), forKey: "floorPlanZones") }
+    }
     @ObservationIgnored private var floorPlanFetchedAt: [String: Date] = [:]
 
     private var loop: Task<Void, Never>?
@@ -311,6 +316,18 @@ final class HomeStore {
         roomLinks["\(home.id)/\(planRoom.id)"] = room?.id ?? ""
     }
 
+    func zones(of home: Home) -> [FloorPlan.Zone] { zones[home.id] ?? [] }
+    func setZones(_ list: [FloorPlan.Zone], of home: Home) { zones[home.id] = list.isEmpty ? nil : list }
+    func room(for zone: FloorPlan.Zone, in home: Home) -> Room? { home.rooms.first { $0.id == zone.roomId } }
+    /// 传入 nil 表示不关联。
+    func link(_ zone: FloorPlan.Zone, to room: Room?, in home: Home) {
+        setZones(zones(of: home).map { z in
+            var z = z
+            if z.id == zone.id { z.roomId = room?.id }
+            return z
+        }, of: home)
+    }
+
     enum FloorPlanSaveError: LocalizedError {
         case changedElsewhere, notSaved
         var errorDescription: String? {
@@ -330,7 +347,7 @@ final class HomeStore {
         try await Shared.client.saveFloorPlan(raw, of: home)
         let saved = try await Shared.client.floorPlan(of: home)
         if let saved { store(saved, of: home) }
-        guard saved?.raw.isEquivalent(to: raw) == true else { throw FloorPlanSaveError.notSaved }
+        guard saved?.matches(submitted: raw) == true else { throw FloorPlanSaveError.notSaved }
     }
 
     /// 本机保存的户型备份，新的在前。

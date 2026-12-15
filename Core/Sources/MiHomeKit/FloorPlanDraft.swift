@@ -4,8 +4,10 @@ import Foundation
 /// 是值类型，撤销只需保留之前的副本。
 public struct FloorPlanDraft: Hashable, Sendable {
     public private(set) var raw: JSONValue
+    /// 各楼层的无墙区域，只存本机，不在 raw 中。
+    public private(set) var zones: [FloorPlan.Zone]
 
-    public init(_ plan: FloorPlan) { raw = plan.raw }
+    public init(_ plan: FloorPlan, zones: [FloorPlan.Zone] = []) { raw = plan.raw; self.zones = zones }
 
     /// 当前内容；改到没有可显示的房间时为 nil。
     public var plan: FloorPlan? { FloorPlan(raw) }
@@ -343,6 +345,136 @@ public struct FloorPlanDraft: Hashable, Sendable {
                 item["position"] = Self.position(new, y: item["position"]?["y"])
             }
         }
+    }
+
+    // MARK: 区域
+
+    /// 由拖动的起点和终点添加区域。太小时不添加，返回 false。
+    @discardableResult
+    public mutating func addZone(id: String, from a: FloorPlan.Point, to b: FloorPlan.Point, floor floorId: String) -> Bool {
+        guard let zone = FloorPlan.Zone(id: id, floorId: floorId, from: snapped(a, floorId), to: snapped(b, floorId)) else { return false }
+        zones.append(zone)
+        return true
+    }
+
+    /// 平移区域。任一边靠近墙时贴到墙上，否则对齐到 5 厘米。
+    public mutating func moveZone(_ id: String, by dx: Double, _ dz: Double) {
+        guard let i = zones.firstIndex(where: { $0.id == id }) else { return }
+        let z = zones[i]
+        let low = FloorPlan.Point(x: z.minX + dx, z: z.minZ + dz), high = FloorPlan.Point(x: z.maxX + dx, z: z.maxZ + dz)
+        let a = walls(near: low, z.floorId), b = walls(near: high, z.floorId), grid = Self.grid(low)
+        let x = a.x ?? b.x.map { $0 - z.width } ?? grid.x, y = a.z ?? b.z.map { $0 - z.depth } ?? grid.z
+        (zones[i].minX, zones[i].maxX) = (Self.round(x), Self.round(x + z.width))
+        (zones[i].minZ, zones[i].maxZ) = (Self.round(y), Self.round(y + z.depth))
+    }
+
+    /// 把一条边拖到 p，不会小于最短边长。
+    public mutating func resizeZone(_ id: String, _ edge: FloorPlan.Zone.Edge, to p: FloorPlan.Point) {
+        guard let i = zones.firstIndex(where: { $0.id == id }) else { return }
+        let p = snapped(p, zones[i].floorId), side = FloorPlan.Zone.minimumSide
+        switch edge {
+        case .minX: zones[i].minX = Self.round(min(p.x, zones[i].maxX - side))
+        case .maxX: zones[i].maxX = Self.round(max(p.x, zones[i].minX + side))
+        case .minZ: zones[i].minZ = Self.round(min(p.z, zones[i].maxZ - side))
+        case .maxZ: zones[i].maxZ = Self.round(max(p.z, zones[i].minZ + side))
+        }
+    }
+
+    /// 关联米家房间，nil 表示不关联。
+    public mutating func linkZone(_ id: String, to roomId: String?) {
+        if let i = zones.firstIndex(where: { $0.id == id }) { zones[i].roomId = roomId }
+    }
+
+    public mutating func deleteZone(_ id: String) { zones.removeAll { $0.id == id } }
+
+    private static func grid(_ p: FloorPlan.Point) -> FloorPlan.Point {
+        .init(x: round((p.x * 20).rounded() / 20), z: round((p.z * 20).rounded() / 20))
+    }
+
+    private func snapped(_ p: FloorPlan.Point, _ floorId: String) -> FloorPlan.Point {
+        let wall = walls(near: p, floorId), grid = Self.grid(p)
+        return .init(x: wall.x ?? grid.x, z: wall.z ?? grid.z)
+    }
+
+    /// p 旁边 15 厘米内横、竖两个方向的墙所在的坐标。
+    private func walls(near p: FloorPlan.Point, _ floorId: String) -> (x: Double?, z: Double?) {
+        let reach = 0.15
+        var x: Double?, z: Double?
+        for (a, b) in plan?.floors.first(where: { $0.id == floorId })?.wallSegments ?? [] where segmentDistance(p, a, b) <= reach {
+            if abs(a.x - b.x) < 0.01, abs(a.x - p.x) < abs((x ?? .infinity) - p.x) { x = Self.round(a.x) }
+            if abs(a.z - b.z) < 0.01, abs(a.z - p.z) < abs((z ?? .infinity) - p.z) { z = Self.round(a.z) }
+        }
+        return (x, z)
+    }
+
+    // MARK: 镜像
+
+    public enum MirrorAxis: Sendable { case x, z }
+
+    /// 镜像翻转一层：沿 axis 方向以 center 为中线对调，房间、门窗、家具、设备、灯位和区域一起翻转。
+    public mutating func mirrorFloor(_ floorId: String, axis: MirrorAxis, around center: Double) {
+        guard floorIndex(floorId) != nil else { return }
+        for i in zones.indices where zones[i].floorId == floorId {
+            let z = zones[i]
+            switch axis {
+            case .x: (zones[i].minX, zones[i].maxX) = (Self.round(2 * center - z.maxX), Self.round(2 * center - z.minX))
+            case .z: (zones[i].minZ, zones[i].maxZ) = (Self.round(2 * center - z.maxZ), Self.round(2 * center - z.minZ))
+            }
+        }
+        let key = axis == .x ? "x" : "z"
+        func flip(_ v: JSONValue) -> JSONValue {
+            guard case .object(var o) = v, let old = o[key]?.doubleValue else { return v }
+            o[key] = .double(Self.round(2 * center - old))
+            return .object(o)
+        }
+        func flipItem(_ v: JSONValue) -> JSONValue {
+            guard case .object(var o) = v else { return v }
+            o["position"] = o["position"].map(flip)
+            if let a = o["rotation"]?["y"]?.doubleValue { o["rotation"] = Self.rotation(axis == .x ? -a : 180 - a, o["rotation"]) }
+            // 带贵妃位的沙发分左右两种。
+            switch o["type"]?.stringValue {
+            case "four-seat-sofa-left": o["type"] = "four-seat-sofa-right"
+            case "four-seat-sofa-right": o["type"] = "four-seat-sofa-left"
+            default: break
+            }
+            return .object(o)
+        }
+        updateFloor(floorId) { f in
+            f["Rooms"] = f["Rooms"].map { rooms in
+                Self.mapArray(rooms) { room in
+                    guard case .object(var room) = room else { return room }
+                    // 镜像会让轮廓的绕向反过来，倒序后与原来一致。
+                    room["worldPositions"] = room["worldPositions"].map { rings in
+                        Self.mapArray(rings) { ring in
+                            guard case .array(let points) = ring else { return ring }
+                            return .array(points.reversed().map(flip))
+                        }
+                    }
+                    return .object(room)
+                }
+            }
+            f["Opening"] = f["Opening"].map { openings in
+                Self.mapArray(openings) { o in
+                    guard case .object(var o) = o else { return o }
+                    o["worldPositions"] = o["worldPositions"].map { Self.mapArray($0, flip) }
+                    return .object(o)
+                }
+            }
+            for list in ["Furniture", "Devices"] { f[list] = f[list].map { Self.mapArray($0, flipItem) } }
+        }
+        guard case .array(var lights) = raw["lights"] ?? .null else { return }
+        for i in lights.indices where lights[i]["floorId"]?.stringValue == floorId || lights.count == 1 {
+            guard case .object(var entry) = lights[i] else { continue }
+            entry["roomLights"] = entry["roomLights"].map { rooms in
+                Self.mapArray(rooms) { r in
+                    guard case .object(var r) = r else { return r }
+                    r["lights"] = r["lights"].map { Self.mapArray($0, flip) }
+                    return .object(r)
+                }
+            }
+            lights[i] = .object(entry)
+        }
+        set("lights", .array(lights))
     }
 
     // MARK: 原始数据的读写
