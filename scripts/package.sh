@@ -2,6 +2,10 @@
 # 生成可分发给家人的安装包：Developer ID 签名 → 苹果公证 → DMG。
 # 公证凭据以 MiHomeMac 为名存在钥匙串。换电脑时用 App Store Connect API Key 重新保存：
 #   xcrun notarytool store-credentials MiHomeMac --key <AuthKey_XXXX.p8 路径> --key-id <Key ID> --issuer <Issuer ID>
+# 应用内更新（Sparkle）用 EdDSA 私钥给 DMG 签名，私钥也存在钥匙串，公钥写在 Config/App-Info.plist。
+# 工具在构建后的 build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/ 中：
+#   换电脑前用 generate_keys -x <文件> 导出私钥，新电脑上用 generate_keys -f <文件> 导入。私钥丢失后，已安装的版本将无法再自动更新。
+# 发布时把生成的 MiHomeMac-<版本>.dmg 和 appcast.xml 一起上传到 GitHub Release；可选的 build/notes.html 会作为更新窗口里的说明。
 set -eu
 cd "$(dirname "$0")/.."
 PROFILE=${NOTARY_PROFILE:-MiHomeMac}
@@ -46,4 +50,33 @@ codesign --sign "Developer ID Application" --timestamp "$OUT/MiHomeMac.dmg"
 xcrun notarytool submit "$OUT/MiHomeMac.dmg" --keychain-profile "$PROFILE" --wait
 xcrun stapler staple "$OUT/MiHomeMac.dmg"
 spctl --assess --type open --context context:primary-signature --verbose "$OUT/MiHomeMac.dmg"
-echo "完成：$OUT/MiHomeMac.dmg"
+
+# 应用内更新：重命名为 Release 附件的文件名，签名并生成 appcast.xml。
+INFO="$APP/Contents/Info.plist"
+VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$INFO")
+BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$INFO")
+DMG="$OUT/MiHomeMac-$VER.dmg"
+mv "$OUT/MiHomeMac.dmg" "$DMG"
+SPARKLE_BIN="$OUT/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin"
+SIGNATURE=$("$SPARKLE_BIN/sign_update" "$DMG")
+NOTES=""
+[ -f "$OUT/notes.html" ] && NOTES="<description><![CDATA[$(cat "$OUT/notes.html")]]></description>"
+cat > "$OUT/appcast.xml" <<X
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+<channel>
+<title>米家 for Mac</title>
+<item>
+<title>$VER</title>
+<pubDate>$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")</pubDate>
+<sparkle:version>$BUILD</sparkle:version>
+<sparkle:shortVersionString>$VER</sparkle:shortVersionString>
+<sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+<sparkle:fullReleaseNotesLink>https://github.com/Honye/MiHome/releases/tag/v$VER</sparkle:fullReleaseNotesLink>
+$NOTES
+<enclosure url="https://github.com/Honye/MiHome/releases/download/v$VER/MiHomeMac-$VER.dmg" type="application/octet-stream" $SIGNATURE/>
+</item>
+</channel>
+</rss>
+X
+echo "完成：$DMG、$OUT/appcast.xml（两者都要上传到 GitHub Release v$VER）"

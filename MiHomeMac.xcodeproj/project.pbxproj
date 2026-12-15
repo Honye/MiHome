@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		BCEAEADF927441E488AB77BB /* MiHomeKit in Frameworks */ = {isa = PBXBuildFile; productRef = BACA9D9D658E54FFD644F06D /* MiHomeKit */; };
 		E1B44E7B53CA0D891F6EEFC9 /* MiHomeControls.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5A6B3B4B50F23925AF72B46B /* MiHomeControls.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A1C0FFEE5BA4C1E000000001 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = A1C0FFEE5BA4C1E000000002 /* Sparkle */; };
 		F2BDCAD31E379FB865763C64 /* MiHomeKit in Frameworks */ = {isa = PBXBuildFile; productRef = A40CABC68D0DBDE87EED14C7 /* MiHomeKit */; };
 /* End PBXBuildFile section */
 
@@ -76,6 +77,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				F2BDCAD31E379FB865763C64 /* MiHomeKit in Frameworks */,
+				A1C0FFEE5BA4C1E000000001 /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -160,6 +162,7 @@
 			name = MiHomeMac;
 			packageProductDependencies = (
 				A40CABC68D0DBDE87EED14C7 /* MiHomeKit */,
+				A1C0FFEE5BA4C1E000000002 /* Sparkle */,
 			);
 			productName = MiHomeMac;
 			productReference = A7BF772829D37B03A58B08B7 /* MiHomeMac.app */;
@@ -184,6 +187,7 @@
 			mainGroup = 5B8B8FAE883B79355597558F;
 			packageReferences = (
 				D65FD783EF5EF75730E2A818 /* XCLocalSwiftPackageReference "Core" */,
+				A1C0FFEE5BA4C1E000000003 /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 569F18135AFC653A331B966A /* Products */;
@@ -259,6 +263,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				INFOPLIST_FILE = "Config/App-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "米家";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.lifestyle";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
@@ -272,6 +277,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				INFOPLIST_FILE = "Config/App-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "米家";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.lifestyle";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
@@ -381,7 +387,23 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		A1C0FFEE5BA4C1E000000003 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.6.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
+		A1C0FFEE5BA4C1E000000002 /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1C0FFEE5BA4C1E000000003 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
+		};
 		A40CABC68D0DBDE87EED14C7 /* MiHomeKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = D65FD783EF5EF75730E2A818 /* XCLocalSwiftPackageReference "Core" */;

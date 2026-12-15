@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(HomeStore.self) private var store
+    @Environment(Updater.self) private var updater
     @AppStorage("hideDock") private var hideDock = false
     @AppStorage("hotKey") private var hotKey = false
     @State private var hotKeyFailed = false
@@ -29,6 +30,11 @@ struct SettingsView: View {
                     Text("不显示").tag(String?.none)
                     ForEach(store.environmentReadings) { Text("\($0.device.name) · \($0.control.title)").tag(String?.some($0.id)) }
                 }
+            }
+            Section("更新") {
+                LabeledContent("当前版本", value: Updater.currentVersion)
+                Toggle("自动检查更新", isOn: Binding { updater.automaticallyChecksForUpdates } set: { updater.automaticallyChecksForUpdates = $0 })
+                Button("检查更新…") { updater.checkForUpdates() }.disabled(!updater.canCheckForUpdates)
             }
             Section("菜单栏面板顶部显示") {
                 if store.environmentReadings.isEmpty { Text("没有可用的环境读数").foregroundStyle(.secondary) }
@@ -67,6 +73,6 @@ struct SettingsView: View {
                 }
             }
         }
-        .formStyle(.grouped).frame(width: 460, height: 480)
+        .formStyle(.grouped).frame(width: 460, height: 560)
     }
 }

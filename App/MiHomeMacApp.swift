@@ -10,17 +10,21 @@ struct MiHomeMacApp: App {
         }
         .defaultSize(width: 980, height: 660)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") { delegate.updater.checkForUpdates() }.disabled(!delegate.updater.canCheckForUpdates)
+            }
             CommandGroup(after: .toolbar) {
                 Button("刷新") { delegate.store.refreshNow() }.keyboardShortcut("r")
             }
         }
 
-        Settings { SettingsView().environment(delegate.store) }
+        Settings { SettingsView().environment(delegate.store).environment(delegate.updater) }
     }
 }
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = HomeStore()
+    let updater = Updater()
     private var statusItem: StatusItemController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
