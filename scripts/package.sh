@@ -5,7 +5,7 @@
 # 应用内更新（Sparkle）用 EdDSA 私钥给 DMG 签名，私钥也存在钥匙串，公钥写在 Config/App-Info.plist。
 # 工具在构建后的 build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/ 中：
 #   换电脑前用 generate_keys -x <文件> 导出私钥，新电脑上用 generate_keys -f <文件> 导入。私钥丢失后，已安装的版本将无法再自动更新。
-# 发布时把生成的 MiHomeMac-<版本>.dmg 和 appcast.xml 一起上传到 GitHub Release；可选的 build/notes.html 会作为更新窗口里的说明。
+# 发布时把生成的 MiHomeMac-<版本>.dmg 和 appcast.xml 一起上传到 GitHub Release；可选的 RELEASE_NOTES=<HTML 文件> 会作为更新窗口里的说明。
 set -eu
 cd "$(dirname "$0")/.."
 PROFILE=${NOTARY_PROFILE:-MiHomeMac}
@@ -60,7 +60,7 @@ mv "$OUT/MiHomeMac.dmg" "$DMG"
 SPARKLE_BIN="$OUT/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin"
 SIGNATURE=$("$SPARKLE_BIN/sign_update" "$DMG")
 NOTES=""
-[ -f "$OUT/notes.html" ] && NOTES="<description><![CDATA[$(cat "$OUT/notes.html")]]></description>"
+if [ -n "${RELEASE_NOTES:-}" ]; then NOTES="<description><![CDATA[$(cat "$RELEASE_NOTES")]]></description>"; fi
 cat > "$OUT/appcast.xml" <<X
 <?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
