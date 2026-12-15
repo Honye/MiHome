@@ -79,4 +79,4 @@ $NOTES
 </channel>
 </rss>
 X
-echo "完成：$DMG、$OUT/appcast.xml（两者都要上传到 GitHub Release v$VER）"
+echo "完成：${DMG}、${OUT}/appcast.xml（两者都要上传到 GitHub Release v${VER}）"
